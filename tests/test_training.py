@@ -52,6 +52,25 @@ class TrainingTests(unittest.TestCase):
         self.store.model(key).write_bytes(b'changed')
         with self.assertRaises(ValueError):self.store.model(key)
 
+    def test_failed_reevaluation_and_relocated_data(self):
+        from unittest.mock import patch
+        with patch.object(self.datasets,'version',wraps=self.datasets.version) as verify:
+            self.store.run(self.options,lambda:False,lambda *a:None)
+            self.assertEqual(verify.call_count,1)
+        key=self.store.snapshot()[0]['id']
+        self.store.evaluate(key,lambda:False,lambda *a:None)
+        self.runtime.fail=True
+        with self.assertRaises(RuntimeError):
+            self.store.evaluate(key,lambda:False,lambda *a:None)
+        record=self.store.records[key]
+        self.assertEqual((record['state'],record['evaluation_state'],record['evaluation']),('completed','failed',None))
+        import shutil
+        original,_=self.datasets.version(self.key,self.version)
+        moved=self.root/'moved';shutil.copytree(original,moved)
+        self.assertNotIn('path',json.loads((moved/'data.yaml').read_text()))
+        yaml=self.store.runtime_yaml(moved,self.store.folder(key))
+        self.assertEqual(json.loads(Path(yaml).read_text())['path'],str(moved.resolve()))
+
     def test_cancelled_training_can_resume_existing_checkpoint(self):
         self.store.run(self.options,lambda:False,lambda *a:None);key=self.store.snapshot()[0]['id']
         self.store.update(key,state='cancelled');self.assertTrue(self.store.snapshot()[0]['can_resume'])

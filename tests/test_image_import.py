@@ -92,7 +92,8 @@ class ImageImportTests(unittest.TestCase):
         self.app.action('review',{'id':self.app.photos[0]['id'],'face':0,'identity':None})
         saved=self.upload(color='red');self.app.import_drop(saved['folder']);self.wait()
         restored=Application(self.app.home)
-        self.assertEqual([p['processed'] for p in restored.photos],[True,False])
+        self.assertEqual([p['processed'] for p in restored.photos],[True,True])
+        self.assertEqual(restored.photos[1]['faces'][0]['identity'],'Friend')
         self.assertEqual(restored.photos[0]['faces'][0]['status'],'rejected')
         # This uncommitted upload is a sibling of the selected batch and must stay out.
         self.upload(color='green',batch=str(uuid.uuid4()))

@@ -25,6 +25,21 @@ class DatasetTests(unittest.TestCase):
             self.store.save_labels(self.key,image['id'],[ann],True,False,0)
         self.store.split(self.key,42)
 
+    def test_cancelled_import_and_near_duplicate_group(self):
+        src=self.root/'new';src.mkdir()
+        for i in (0,1):
+            Image.new('RGB',(100,80),(210+i,100,100)).save(src/f'{i}.png')
+        original=self.store.load()['images']
+        files=set((self.store.folder(self.key)/'images').iterdir())
+        stop=[]
+        with self.assertRaises(RuntimeError):
+            self.store.import_images(self.key,src,'',lambda *args:stop.append(True),lambda:bool(stop))
+        self.assertEqual(self.store.load()['images'],original)
+        self.assertEqual(set((self.store.folder(self.key)/'images').iterdir()),files)
+        self.store.import_images(self.key,src,'',lambda *a:None,lambda:False)
+        rows=self.store.load()['images'][-2:]
+        self.assertEqual(rows[0]['group'],rows[1]['group'])
+
     def test_pixel_duplicates_and_restored_selection(self):
         result=self.store.import_images(self.key,self.source,'',lambda *a:None,lambda:False)
         self.assertEqual(result['added'],0);self.assertEqual(result['skipped'],6)

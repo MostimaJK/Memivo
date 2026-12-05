@@ -27,5 +27,7 @@ export function EngineControls({state,target,mode='geometry',onAction}:{state:St
   return <section className="engine-control" aria-label={`${name} ${t('模型控制')}`} title={title}>
     <span className="engine-control-status"><strong>{name}</strong><span className={matching?'model-ready':''}><i aria-hidden="true"/>{status}</span></span>
     <Button variant="secondary" isDisabled={!loading&&(busy||!started&&!weights)} onPress={()=>onAction(loading?'cancel':started?'vision-release':'vision-warmup',{target,mode})}>{loading?t('取消加载'):started?t('卸载模型'):resident?.state==='failed'?t('重新加载'):t('加载模型')}</Button>
+    <label><input type="checkbox" checked={!!state.preferences.release_after_task} disabled={busy}
+      onChange={e=>onAction('vision-release-policy',{enabled:e.target.checked})}/>{t('检测和分割完成后释放模型')}</label>
   </section>;
 }

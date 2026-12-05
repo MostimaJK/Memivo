@@ -127,9 +127,8 @@ class SAM3Backend:
 
         masks = []
         if result.masks is not None:
-            mask_data = result.masks.data.cpu().numpy()
-            for i in range(mask_data.shape[0]):
-                mask_uint8 = mask_data[i].astype(np.uint8)
+            for plane in result.masks.data:
+                mask_uint8 = plane.byte().cpu().numpy() if hasattr(plane,"byte") else np.asarray(plane,dtype=np.uint8)
                 mask_resized = mask_uint8 if mask_uint8.shape == tuple(shape) else cv2.resize(mask_uint8, (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST)
                 masks.append(mask_resized)
 

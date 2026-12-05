@@ -397,7 +397,7 @@ class RuntimeManager:
         device=payload.get('device',payload.get('config',{}).get('device',payload.get('options',{}).get('device','cpu')))
         if action in ('segment','recognize','train','evaluate','warmup'):self.begin_execution('warmup_'+payload.get('target','unknown') if action=='warmup' else action,device)
         self.log(f'Engine: {feature}; action: {action}; device: {device}; profile: {self.records.get(feature,{}).get("profile")}')
-        if device == 'cuda' and self.records.get(feature,{}).get('profile') != 'cu128':
+        if device == 'cuda' and self.records.get(feature,{}).get('profile') not in ('cu128','cu13'):
             raise ValueError('当前引擎为 CPU 版，但执行设备设为 NVIDIA CUDA。请安装 NVIDIA 引擎，或在设置中改用 CPU。')
         if action in ('detect','segment','warmup'):
             return self.resident_job(python,action,payload,cancelled,progress)

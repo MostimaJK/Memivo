@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .core import FeatureCache, IMAGE_SUFFIXES, fingerprint, match_identity, save_json
+from .core import GalleryIndex, overlap, FeatureCache, IMAGE_SUFFIXES, fingerprint, match_identity, save_json
 
 
 def run_project(config, backend, progress=lambda done, total, message: None, cancelled=lambda: False):
@@ -16,7 +16,7 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
     threshold, margin = float(config.get('threshold', .55)), float(config.get('margin', .08))
     if not 0 <= threshold <= 1 or not 0 <= margin <= 1:
         raise ValueError('匹配阈值和差距必须位于 0 到 1 之间。')
-    if not config.get('references'):
+    if not config.get('references') and not config.get('single_photo'):
         raise ValueError('请至少登记一位朋友的参考照。')
     if 'input_paths' in config:
         if not isinstance(config['input_paths'],list) or any(not isinstance(p,str) for p in config['input_paths']):
@@ -32,9 +32,9 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
     cache = FeatureCache(workspace / 'features.sqlite3')
     hits = 0
 
-    def extract(path):
+    def extract(path, digest=None):
         nonlocal hits
-        key = backend.cache_id + ':' + fingerprint(path)
+        key = backend.cache_id + ':' + (digest or fingerprint(path))
         faces = cache.get(key)
         if faces is None:
             faces = backend.extract(str(path))
@@ -59,14 +59,25 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
                 progress(0, len(paths), f'登记参考照：{name}')
                 try:
                     faces = extract(path)
+                    selected = config.get('reference_faces', {}).get(name, {}).get(path)
+                    if selected is not None:
+                        # A small change in detector precision can move a box by a few pixels.
+                        def overlaps(face):
+                            a, b, c, d = face['bbox']
+                            l, t, r, bottom = selected
+                            common = max(0, min(c, r)-max(a, l)) * max(0, min(d, bottom)-max(b, t))
+                            union = (c-a)*(d-b) + (r-l)*(bottom-t) - common
+                            return union > 0 and common / union >= .7
+                        faces = [face for face in faces if overlaps(face)]
                     if len(faces) != 1:
                         raise ValueError(f'参考照必须恰好包含一张可检测的人脸，检测到 {len(faces)} 张。')
                     gallery[name].append(faces[0]['embedding'])
                 except Exception as exc:
                     report['reference_errors'].append(f'{name} / {path}: {exc}')
-            if not gallery[name] and not report['cancelled']:
-                raise ValueError(f'{name} 没有有效参考照。' + '\n'.join(report['reference_errors']))
-        # Preserve human decisions only for unchanged photos and identical model space.
+        if any(config['references'].values()) and not any(gallery.values()) and not config.get('single_photo') and not report['cancelled']:
+            raise ValueError('没有有效参考照。' + '\n'.join(report['reference_errors']))
+        # Human labels belong to unchanged images; embeddings belong to a model space.
+        gallery = GalleryIndex(gallery)
         previous = {}
         report_path = workspace / 'report.json'
         if report_path.exists():
@@ -81,15 +92,31 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
             photo = {'path': str(path), 'faces': [], 'error': None}
             try:
                 photo['sha256'] = fingerprint(path)
-                for face in extract(path):
+                for face in extract(path, photo['sha256']):
                     result = {k: v for k, v in face.items() if k != 'embedding'}
                     result.update(match_identity(face['embedding'], gallery, threshold, margin))
-                    old_photo = previous.get(str(path), {})
-                    if old_photo.get('sha256') == photo['sha256']:
-                        for old_face in old_photo.get('faces', []):
-                            if old_face['bbox'] == result['bbox'] and old_face['status'] in {'confirmed', 'rejected'}:
-                                result.update(identity=old_face['identity'], status=old_face['status'])
                     photo['faces'].append(result)
+                old_photo = previous.get(str(path), {})
+                if old_photo.get('sha256') == photo['sha256']:
+                    old_faces = old_photo.get('faces', [])
+                    # Require an unambiguous correspondence in both directions.
+                    matches = [[j for j,old in enumerate(old_faces) if overlap(face['bbox'],old['bbox']) >= .7]
+                               for face in photo['faces']]
+                    from collections import Counter
+                    uses = Counter(j for row in matches for j in row)
+                    for face, candidates in zip(photo['faces'],matches):
+                        if not candidates:
+                            continue
+                        if len(candidates)!=1 or uses[candidates[0]]!=1:
+                            if any(old_faces[j]['status'] in ('confirmed','rejected') for j in candidates):
+                                face.update(identity=None,status='review')
+                            continue
+                        old = old_faces[candidates[0]]
+                        if old['status'] in ('confirmed','rejected'):
+                            face.update(identity=old['identity'],status=old['status'])
+                            source_box = old.get('reference_box',old['bbox'])
+                            if config.get('reference_faces',{}).get(old['identity'],{}).get(str(path)) == source_box:
+                                face['reference_box'] = source_box
             except Exception as exc:
                 photo['error'] = str(exc)
             report['photos'].append(photo)
@@ -99,7 +126,8 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
         # Cancelled runs preserve an existing completed report and its human decisions.
         filename = 'report.partial.json' if report['cancelled'] else 'report.json'
         report['report_path'] = str(workspace / filename)
-        save_json(report['report_path'], report)
+        if not config.get("single_photo") and not config.get("defer_report"):
+            save_json(report['report_path'], report)
         return report
     finally:
         cache.close()

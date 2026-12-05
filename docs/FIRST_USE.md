@@ -6,7 +6,7 @@
 
 | 方式 | 適合對象 | 需要準備 |
 | --- | --- | --- |
-| Release ZIP → `Memivo.exe` | 想直接使用或在另一台電腦測試 | Python 3.12 x64、WebView2、首次安裝時的網路 |
+| Release ZIP → `Memivo.exe` | 想直接使用或在另一台電腦測試 | WebView2；AI 引擎與權重首次下載需要網路 |
 | 原始碼 → `start_memivo.bat` | 想修改程式或參與開發 | Python 3.10–3.12、Node.js LTS、WebView2 |
 
 官方安裝來源：[Python](https://www.python.org/downloads/windows/) · [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) · [Node.js](https://nodejs.org/)。
@@ -24,7 +24,7 @@ EXE 仍使用外部 Python，不是完整離線安裝包。ZIP 必須全部解�
 
 ## 3. 安裝需要的引擎
 
-開啟「功能中心」，等待硬體偵測完成。
+開啟「設定」，等待硬體偵測完成。
 
 | 目標 | 引擎 | 還需要的權重 |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ EXE 仍使用外部 Python，不是完整離線安裝包。ZIP 必須全部解�
 
 ## 4. 先完成一次物件偵測
 
-1. 在功能中心的「官方預訓練模型」選擇 **YOLO11 → 目標偵測 → yolo11n.pt**。這是較輕量的入門選項，不代表所有任務的最優模型。
+1. 在設定的「官方預訓練模型」選擇 **YOLO11 → 目標偵測 → yolo11n.pt**。這是較輕量的入門選項，不代表所有任務的最優模型。
 2. 查看官方條款後開始下載，等待檔案大小與 SHA-256 校驗完成。
 3. 開啟設定，按「掃描模型」，選擇該權重，將執行裝置設為 CPU，再儲存。唯一候選可能已自動選取；多個候選時請明確選擇。
 4. 匯入少量照片，在「偵測與計數」選擇照片並執行偵測。
@@ -69,12 +69,12 @@ AI 候選需要人工確認；沒有標註不等於負樣本。同一場景或�
 
 | 狀況 | 檢查方向 |
 | --- | --- |
-| EXE 找不到 Python | 安裝 Python 3.12 x64，或以 `MEMIVO_PYTHON` 指向該解譯器；閱讀 `%LOCALAPPDATA%/Memivo/launcher.log` |
+| 便攜包缺少 runtime 目錄 | 重新完整解壓 ZIP；閱讀 `%LOCALAPPDATA%/Memivo/launcher.log` |
 | 介面無法開啟 | 檢查完整 ZIP 與 WebView2，閱讀啟動紀錄；可執行 `Memivo.exe --check` 檢查發布內容 |
 | 權重未出現在下拉選單 | 檢查用途子目錄、副檔名、檔案是否為空，排除未下載完的 `.part`；重新掃描 |
 | 引擎已安裝但模型無法執行 | 引擎與權重是不同項目；檢查架構、裝置、剩餘記憶體及診斷紀錄 |
 | CUDA／顯示記憶體錯誤 | 先改 CPU，或降低訓練尺寸與批次大小，再於目標設備檢查驅動與引擎 |
-| 人臉引擎無法安裝 | 檢查功能中心紀錄；可能需要 Windows C++ 建構工具，不要從未知來源安裝 wheel |
+| 人臉引擎無法安裝 | 檢查設定紀錄；可能需要 Windows C++ 建構工具，不要從未知來源安裝 wheel |
 | 停止後不能恢復訓練 | 必須已有完整 `last.pt`；首輪尚未寫出檢查點時，請重新開始 |
 | 原始碼啟動要求 Node.js | 原始碼需要建構前端；Release ZIP 已內附建構結果，因此不需要 Node.js |
 

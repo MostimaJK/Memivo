@@ -1,4 +1,5 @@
 """Local reviewed annotations and immutable, checksummed YOLO snapshots."""
+from collections import Counter, defaultdict
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -90,26 +91,67 @@ class DatasetStore:
             raise ValueError('请将数据集存储目录放在导入目录之外。')
         with self.lock: data=self.load(key)
         known={i['id'] for i in data['images']}; added=[]; errors=[]
-        for index,file in enumerate(paths):
-            if cancelled(): raise RuntimeError('Import cancelled; existing dataset is unchanged.')
-            try:
-                if file.suffix.lower() not in IMAGE_SUFFIXES: raise ValueError('Unsupported image format')
-                with Image.open(file) as image:
-                    image=ImageOps.exif_transpose(image).convert('RGB')
-                    # Pixel identity after normalization avoids duplicate train/test copies.
-                    identity=hashlib.sha256(str(image.size).encode()+image.tobytes()).hexdigest()
-                    if identity not in known:
-                        dest=self.folder(key)/'images'/f'{identity}.png'; dest.parent.mkdir(exist_ok=True)
-                        image.save(dest)
-                        added.append(dict(id=identity,name=file.name,file=f'images/{identity}.png',width=image.width,height=image.height,
-                            group=str(group).strip() or identity,split='',reviewed=False,negative=False,annotations=[],revision=0))
-                        known.add(identity)
-            except (OSError,ValueError) as exc: errors.append(f'{file.name}: {exc}')
-            progress(index+1,len(paths),'正在导入标注图像…')
-        if not added and errors: raise ValueError('\n'.join(errors[:5]))
-        with self.lock:
-            # Application task serialization prevents concurrent writes during import.
-            data['images'].extend(added); self.write(data)
+        created=[]
+        # Mean brightness is a cheap lower bound on per-pixel difference.
+        previews=defaultdict(list)
+        def remember(thumb,aspect,scene):
+            previews[sum(thumb)//len(thumb)].append((aspect,thumb,scene))
+
+        def similar_group(thumb,aspect):
+            brightness=sum(thumb)//len(thumb)
+            for bucket in range(brightness-5,brightness+6):
+                for ratio,pixels,scene in previews.get(bucket,()):
+                    if abs(ratio/aspect-1)<.02 and sum(abs(a-b) for a,b in zip(thumb,pixels))<=len(thumb)*5:
+                        return scene
+            return None
+
+        try:
+            for item in data['images']:
+                if cancelled(): raise RuntimeError('Import cancelled.')
+                if not item.get('preview_key'):
+                    try:
+                        with Image.open(self.folder(key)/item['file']) as old:
+                            item['preview_key']=old.convert('RGB').resize((8,8),Image.Resampling.BOX).tobytes().hex()
+                    except OSError:
+                        continue
+                remember(bytes.fromhex(item['preview_key']),item['width']/item['height'],item['group'])
+            for index,file in enumerate(paths):
+                if cancelled(): raise RuntimeError('Import cancelled; existing dataset is unchanged.')
+                dest=None
+                try:
+                    if file.suffix.lower() not in IMAGE_SUFFIXES: raise ValueError('Unsupported image format')
+                    with Image.open(file) as image:
+                        image=ImageOps.exif_transpose(image).convert('RGB')
+                        # Pixel identity after normalization avoids duplicate train/test copies.
+                        identity=hashlib.sha256(str(image.size).encode()+image.tobytes()).hexdigest()
+                        if identity not in known:
+                            dest=self.folder(key)/'images'/f'{identity}.png'; dest.parent.mkdir(exist_ok=True)
+                            thumb=image.resize((8,8),Image.Resampling.BOX).tobytes()
+                            scene=str(group).strip()
+                            if not scene:
+                                aspect=image.width/image.height
+                                scene=similar_group(thumb,aspect) or identity
+                            if not dest.exists():
+                                created.append(dest)
+                                image.save(dest)
+                            remember(thumb,image.width/image.height,scene)
+                            added.append(dict(id=identity,name=file.name,file=f'images/{identity}.png',width=image.width,height=image.height,
+                                preview_key=thumb.hex(),group=scene,split='',reviewed=False,negative=False,annotations=[],revision=0))
+                            known.add(identity)
+                except (OSError,ValueError) as exc:
+                    if dest in created:
+                        dest.unlink(missing_ok=True);created.remove(dest)
+                    errors.append(f'{file.name}: {exc}')
+                progress(index+1,len(paths),'正在导入标注图像…')
+            if not added and errors: raise ValueError('\n'.join(errors[:5]))
+            with self.lock:
+                # Application task serialization prevents concurrent writes during import.
+                if cancelled(): raise RuntimeError("Import cancelled.")
+                data['images'].extend(added); self.write(data)
+        except BaseException:
+            for file in created:
+                file.unlink(missing_ok=True)
+            raise
         return dict(added=len(added),skipped=len(paths)-len(added)-len(errors),errors=errors)
 
     def add_class(self,key,name):
@@ -185,8 +227,27 @@ class DatasetStore:
             data=self.load(key); groups=sorted({i['group'] for i in data['images']})
             if len(groups)<3: raise ValueError('自动划分至少需要三个独立场景组。')
             random.Random(int(seed)).shuffle(groups)
-            test=max(1,round(len(groups)*.1)); val=max(1,round(len(groups)*.2))
-            assigned={g:('test' if n<test else 'val' if n<test+val else 'train') for n,g in enumerate(groups)}
+            sizes=Counter(); classes=defaultdict(Counter)
+            for image in data['images']:
+                sizes[image['group']]+=1
+                classes[image['group']].update({a['class_id'] for a in image['annotations']})
+            totals=sum(classes.values(),Counter())
+            groups.sort(key=lambda g:(sum(classes[g][c]/totals[c] for c in classes[g]),sizes[g]),reverse=True)
+            ratios={'train':.7,'val':.2,'test':.1}
+            counts=Counter(); coverage=defaultdict(Counter); assigned={}
+            for i,g in enumerate(groups):
+                empty=[k for k in ratios if not counts[k]]
+                choices=empty if len(groups)-i==len(empty) else ratios
+                def cost(k):
+                    n=max(1,len(data['images'])*ratios[k])
+                    size_cost=((counts[k]+sizes[g]-n)**2-(counts[k]-n)**2)/n
+                    class_cost=0.
+                    for c,v in classes[g].items():
+                        target=ratios[k]*totals[c]
+                        delta=coverage[k][c]-target
+                        class_cost+=((delta+v)**2-delta**2)/max(target, .01)
+                    return size_cost+class_cost
+                k=min(choices,key=cost);assigned[g]=k;counts[k]+=sizes[g];coverage[k].update(classes[g])
             for image in data['images']: image['split']=assigned[image['group']]
             data['split_seed']=int(seed); self.write(data)
 
@@ -238,7 +299,7 @@ class DatasetStore:
                 for file in (rel,label): manifest['files'][file]=digest(folder/file)
                 progress(n+1,len(images),'正在固定数据集版本…')
             # JSON is a YAML subset; standard YOLO tooling can read this data.yaml.
-            save_json(folder/'data.yaml',dict(path=str(folder.resolve()),train='images/train',val='images/val',test='images/test',
+            save_json(folder/'data.yaml',dict(train='images/train',val='images/val',test='images/test',
                                              names={str(n):c['name'] for n,c in enumerate(data['classes'])}))
             manifest['files']['data.yaml']=digest(folder/'data.yaml')
             save_json(folder/'manifest.json',manifest)

@@ -27,6 +27,21 @@ class AlbumTests(unittest.TestCase):
         self.assertIsNone(result['identity'])
         self.assertEqual(match_identity([0, 1], {'A': [[1, 0]]})['status'], 'review')
 
+    def test_shifted_and_ambiguous_review_boxes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root/'test.jpg'
+            image.write_bytes(b'image')
+            cfg = dict(source=str(image), workspace=str(root/'work'), references={'A':[str(image)]})
+            first = run_project(cfg,FakeBackend())
+            old = first['photos'][0]['faces'][0]
+            old.update(bbox=[1,0,11,10],status='rejected',identity=None)
+            save_json(first['report_path'],first)
+            self.assertEqual(run_project(cfg,FakeBackend())['photos'][0]['faces'][0]['status'],'rejected')
+            first['photos'][0]['faces'].append(dict(old))
+            save_json(first['report_path'],first)
+            self.assertEqual(run_project(cfg,FakeBackend())['photos'][0]['faces'][0]['status'],'review')
+
     def test_multiple_references_and_invalid_features(self):
         self.assertEqual(match_identity([0, 1], {'A': [[1, 0], [0, 1]]})['identity'], 'A')
         with self.assertRaises(ValueError):
@@ -55,6 +70,19 @@ class AlbumTests(unittest.TestCase):
             third = run_project(config, backend)
             self.assertEqual(backend.calls, 4)
             self.assertEqual(third['photos'][0]['faces'][0]['status'], 'matched')
+
+    def test_failed_copy_can_retry_without_partial_file(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);photo=root/'source.jpg';photo.write_bytes(b'photo')
+            report=dict(source=str(photo),photos=[dict(path=str(photo),faces=[dict(status='confirmed',identity='A')])])
+            def fail(src,dst):
+                Path(dst).write_bytes(b'partial');raise OSError('disk full')
+            out=root/'export'
+            with patch('album.core.shutil.copy2',side_effect=fail), self.assertRaises(OSError):
+                export_albums(report,out)
+            self.assertFalse(any(p.is_file() for p in out.rglob('*')))
+            self.assertEqual(export_albums(report,out),1)
 
     def test_group_photo_export_dedup_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as temp:

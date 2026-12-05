@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -46,9 +47,14 @@ class Application:
         self.sam_input_key = None
         self.config = dict(source='', workspace=str(self.home / 'project'), detector='',
                            recognition='', sam='', yolo='', device='cpu', threshold=.55, margin=.08, references={})
-        self.preferences = {'language': 'zh-CN'}
+        self.preferences = {'language': 'zh-CN', 'album_export_dir': str(self.home / 'exports' / 'albums')}
         try:
             stored_preferences = json.loads((self.home / 'preferences.json').read_text(encoding='utf-8'))
+            saved_dir = stored_preferences.get('album_export_dir')
+            if isinstance(saved_dir, str) and Path(saved_dir).is_absolute():
+                self.preferences['album_export_dir'] = saved_dir
+            if stored_preferences.get('release_after_task') is True:
+                self.preferences['release_after_task'] = True
             if stored_preferences.get('language') in ('zh-CN', 'zh-TW', 'en-US'):
                 self.preferences['language'] = stored_preferences['language']
         except (OSError, ValueError, AttributeError):
@@ -84,16 +90,26 @@ class Application:
         result = dict(photo, id=self.register(photo['path']), name=Path(photo['path']).name, processed=processed)
         try:
             from PIL import Image
+            result.update(file_bytes=Path(photo['path']).stat().st_size, captured_at=None)
             with Image.open(photo['path']) as image:
                 width, height = image.size
-                if image.getexif().get(274, 1) in (5,6,7,8):
+                exif = image.getexif()
+                if exif.get(274, 1) in (5,6,7,8):
                     width, height = height, width
-                result.update(width=width, height=height)
+                from math import gcd
+                divisor = gcd(width, height)
+                result.update(width=width, height=height, aspect=f'{width // divisor}:{height // divisor}')
+                from datetime import datetime
+                original = exif.get_ifd(0x8769).get(36867) or exif.get(36867)
+                if isinstance(original, str):
+                    result['captured_at'] = datetime.strptime(original.strip('\0 '), '%Y:%m:%d %H:%M:%S').isoformat(' ')
         except (OSError, ValueError):
             pass
         return result
 
     def restore_report(self):
+        for record in self.history:
+            record.pop("image", None)  # File IDs belong to the project being closed.
         self.photos, self.files, self.report, self.undo_stack, self.segment = [], {}, None, [], None
         self.detection = None
         path = Path(self.config['workspace']) / 'report.json'
@@ -146,7 +162,17 @@ class Application:
                         if torch and torch.cuda.is_available():torch.cuda.empty_cache()
                     if kind in ('人物识别','训练模型','评估模型','转换 SAM3 标注'):
                         self.runtimes.close_detection()
-                    message = operation()
+                    immediate = self.preferences.get('release_after_task', False)
+                    vision_task = kind in ('目标检测', 'SAM3 分割', '加载 YOLO', '加载 SAM3')
+                    if immediate and vision_task:
+                        target = 'detect' if kind in ('目标检测', '加载 YOLO') else 'segment'
+                        self.runtimes.release_vision('segment' if target == 'detect' else 'detect')
+                    try:
+                        message = operation()
+                    finally:
+                        if immediate and kind in ('目标检测', 'SAM3 分割'):
+                            self.runtimes.release_vision(target)
+                            self.sam_backend = None
                     with self.lock:
                         stopped = self.cancel.is_set()
                         self.task.update(state='cancelled' if stopped else 'completed',
@@ -171,6 +197,8 @@ class Application:
             self.task.update(done=done, total=total, message=message)
 
     def action(self, route, data):
+        if route == 'segment-refine':
+            return self.refine_segment(data)
         if route == 'vision-warmup':
             target=data.get('target')
             mode=data.get('mode','geometry')
@@ -217,18 +245,46 @@ class Application:
             os.startfile(self.models.root)
             return {'ok':True}
         if route == 'model-download':
+            entry = next((m for m in self.models.catalog['models'] if m['id']==data.get('id')), None)
+            apply_model = data.get('apply') is True
+            if apply_model and (not entry or entry.get('role')!='yolo' or entry.get('task')!='detect'):
+                raise ValueError('请选择目标检测权重。')
             def download():
                 message=self.models.download(data.get('id'),self.cancel.is_set,self.progress)
                 self.refresh_models()
+                if apply_model:
+                    with self.lock:
+                        self.config['yolo'] = str(self.models.root / entry['relative'])
+                        self.persist()
                 return message
             return self.start_task('下载官方模型',download)
         if route.startswith('dataset-') or route.startswith('training-'):
             return self.learning_action(route,data)
+        if route == 'vision-release-policy':
+            with self.lock:
+                self.require_idle()
+                value = data.get('enabled')
+                if not isinstance(value, bool):
+                    raise ValueError('无效的资源释放策略。')
+                updated = dict(self.preferences, release_after_task=value)
+                save_json(self.home / 'preferences.json', updated)
+                self.preferences = updated
+                if value:
+                    self.runtimes.release_vision()
+            return {'ok': True}
         if route == 'preferences':
-            if set(data) != {'language'} or data['language'] not in ('zh-CN', 'zh-TW', 'en-US'):
+            if set(data) - {'language','album_export_dir'} or data.get('language') not in ('zh-CN', 'zh-TW', 'en-US'):
                 raise ValueError('不支持的界面语言。')
             with self.lock:
-                updated = {'language': data['language']}
+                updated = dict(self.preferences, language=data['language'])
+                if 'album_export_dir' in data:
+                    raw = data['album_export_dir']
+                    if not isinstance(raw,str) or not raw.strip() or not Path(raw.strip()).is_absolute():
+                        raise ValueError('请填写绝对文件夹路径。')
+                    directory = Path(raw.strip())
+                    if directory.exists() and not directory.is_dir():
+                        raise ValueError('请选择文件夹。')
+                    updated['album_export_dir'] = str(directory)
                 save_json(self.home / 'preferences.json', updated)
                 self.preferences = updated
                 if self.window is not None:
@@ -252,12 +308,33 @@ class Application:
         if route == 'import-drop':
             return self.import_drop(data['path'])
         if route == 'recognize':
-            return self.recognize()
+            return self.recognize(data.get('id'))
+        if route == 'reveal-photo':
+            with self.lock:
+                photo = next((p for p in self.photos if p['id']==data.get('id')),None)
+            if not photo or not Path(photo['path']).is_file():
+                raise ValueError('照片已移动或文件不存在。')
+            import subprocess
+            path = Path(photo['path']).resolve()
+            if os.name == 'nt':
+                subprocess.Popen(['explorer.exe','/select,',str(path)])
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open','-R',str(path)])
+            else:
+                subprocess.Popen(['xdg-open',str(path.parent)])
+            return {'ok':True}
         if route == 'export':
             with self.lock:
                 if not self.report:
                     raise ValueError('请先运行识别并审核结果。')
                 report = copy.deepcopy(self.report)
+                person = data.get('person')
+                if person is not None:
+                    if person not in self.config['references']:
+                        raise ValueError('请选择已登记的人物。')
+                    report['export_person'] = person
+                    for photo in report['photos']:
+                        photo['faces'] = [f for f in photo['faces'] if f.get('identity')==person]
             def export():
                 count = export_albums(report, data['path'], self.progress, self.cancel.is_set)
                 return f'{"导出已停止" if self.cancel.is_set() else "导出完成"}：{count} 个人物照片关联'
@@ -290,8 +367,29 @@ class Application:
                 config = json.loads(Path(data['path']).read_text(encoding='utf-8'))
                 if not isinstance(config.get('references'), dict):
                     raise ValueError('不是有效的项目配置。')
+                self.config.pop('input_paths', None)
+                self.config.pop('person_notes', None)
+                self.config.pop('reference_faces', None)
                 self.config.update(config)
                 self.restore_report()
+                self.persist()
+            elif route == 'remove-photo':
+                photo_id = data.get('id')
+                remaining = [p for p in self.photos if p['id'] != photo_id]
+                if len(remaining) == len(self.photos):
+                    return {'ok': True}
+                paths = [p['path'] for p in remaining]
+                if self.report:
+                    report = dict(self.report, photos=[p for p in self.report['photos'] if self.register(p['path']) != photo_id])
+                    save_json(self.report['report_path'], report)
+                    self.report = report
+                self.photos = remaining
+                self.config['input_paths'] = paths
+                self.undo_stack = [entry for entry in self.undo_stack if entry[0] in paths]
+                if self.segment and self.segment['photo'] == photo_id:
+                    self.segment = None
+                if self.detection and self.detection['photo'] == photo_id:
+                    self.detection = None
                 self.persist()
             elif route == 'reference':
                 name = str(data['name']).strip()
@@ -300,27 +398,103 @@ class Application:
                     raise ValueError('请填写姓名并选择有效的单人参考照片。')
                 self.config['references'][name] = list(dict.fromkeys(self.config['references'].get(name, []) + paths))
                 self.persist()
+                if self.can_sort_library():
+                    return self.recognize()
+            elif route == 'person-note':
+                name = data.get('name')
+                note = data.get('note')
+                if name not in self.config['references'] or not isinstance(note,str) or len(note)>2000:
+                    raise ValueError('人物或备注无效。')
+                self.config.setdefault('person_notes', {})[name] = note
+                self.persist()
+            elif route == 'delete-album':
+                name = data.get('name')
+                if name not in self.config['references']:
+                    raise ValueError('请选择已登记的人物。')
+                def clear_identity(photos):
+                    for photo in photos:
+                        for face in photo.get('faces', []):
+                            candidates = face.get('candidates', [])
+                            if any(c['name'] == name for c in candidates):
+                                face['candidates'] = [c for c in candidates if c['name'] != name]
+                                face.pop('gap', None)
+                            if face.get('identity') == name:
+                                face.update(identity=None, status='review' if face.get('candidates') else 'unknown')
+                                face.pop('reference_box', None)
+                if self.report:
+                    report = copy.deepcopy(self.report)
+                    clear_identity(report['photos'])
+                    save_json(report['report_path'], report)
+                    self.report = report
+                clear_identity(self.photos)
+                for field in ('references','reference_faces','person_notes'):
+                    self.config.get(field, {}).pop(name, None)
+                self.undo_stack = [entry for entry in self.undo_stack if entry[2].get('identity') != name
+                                   and all(c['name'] != name for c in entry[2].get('candidates', []))]
+                self.persist()
             elif route == 'remove-reference':
+                self.config.get('reference_faces', {}).pop(data['name'], None)
+                self.config.get('person_notes', {}).pop(data['name'], None)
                 self.config['references'].pop(data['name'], None)
                 self.persist()
-            elif route == 'review':
+            elif route in ('review', 'mark-face'):
                 photo = next(p for p in self.photos if p['id'] == data['id'])
                 index = int(data['face'])
                 if not 0 <= index < len(photo['faces']) or not self.report:
                     raise ValueError('请选择已检测的人脸。')
                 identity = data.get('identity') or None
-                if identity and identity not in self.config['references']:
+                marking = route == 'mark-face'
+                if marking:
+                    identity = (identity or '').strip()
+                    note = data.get('note', '')
+                    if not identity or len(identity) > 100 or not isinstance(note, str) or len(note) > 2000:
+                        raise ValueError('请填写人物名称，并将备注限制在 2000 字内。')
+                elif identity and identity not in self.config['references']:
                     raise ValueError('请先登记这位朋友。')
                 canonical = next(p for p in self.report['photos'] if p['path'] == photo['path'])
                 before = copy.deepcopy(canonical['faces'][index])
+                reference_box = before.get('reference_box',before['bbox'])
+                path = photo['path']
+                owners = [name for name, boxes in self.config.get('reference_faces',{}).items()
+                          if boxes.get(path)==reference_box]
+                withdraw = not identity and bool(owners)
+                if marking:
+                    canonical['faces'][index]['reference_box'] = before['bbox']
+                elif withdraw:
+                    canonical['faces'][index].pop('reference_box',None)
                 canonical['faces'][index].update(identity=identity, status='confirmed' if identity else 'rejected')
                 try:
                     save_json(self.report['report_path'], self.report)
                 except Exception:
                     canonical['faces'][index] = before
                     raise
-                self.undo_stack.append((photo['path'], index, before))
+                if marking or withdraw:
+                    old_config = copy.deepcopy(self.config)
+                    path = photo['path']
+                    for other, selections in self.config.get('reference_faces', {}).items():
+                        if other != identity and other in owners:
+                            selections.pop(path)
+                            self.config['references'][other] = [p for p in self.config['references'][other] if p != path]
+                    if marking:
+                        refs = self.config['references'].setdefault(identity, [])
+                        if path not in refs:
+                            refs.append(path)
+                        self.config.setdefault('reference_faces', {}).setdefault(identity, {})[path] = before['bbox']
+                        self.config.setdefault('person_notes', {})[identity] = note
+                    try:
+                        self.persist()
+                    except Exception:
+                        self.config = old_config
+                        canonical['faces'][index] = before
+                        save_json(self.report['report_path'], self.report)
+                        self.persist()
+                        raise
+                    self.undo_stack.clear()
+                else:
+                    self.undo_stack.append((photo['path'], index, before))
                 photo['faces'] = copy.deepcopy(canonical['faces'])
+                if (marking or withdraw) and old_config.get('reference_faces') != self.config.get('reference_faces') and self.can_sort_library():
+                    return self.recognize()
             elif route == 'undo':
                 if not self.undo_stack or not self.report:
                     raise ValueError('没有可撤销的修改。')
@@ -358,6 +532,7 @@ class Application:
                 target = Path(data['path']).expanduser().resolve() / f'{output}_{uuid.uuid4().hex[:10]}.png'
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(self.files[result[key]], target)
+                self.record_image_export(target)
                 return {'path': str(target)}
             elif route == 'save-detection':
                 if not self.detection or data.get('id') != self.detection['photo']:
@@ -380,11 +555,14 @@ class Application:
             paths = [source] if source.is_file() else sorted(p for p in source.rglob('*') if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
             if not paths:
                 raise ValueError('此目录内没有支持的照片。')
+            previous = {p['path']:p for p in self.photos} if str(source)==self.config['source'] else {}
             photos = []
             for index, path in enumerate(paths):
                 if self.cancel.is_set():
                     return '已停止导入，原项目保持不变。'
-                photos.append(self.view_photo(dict(path=str(path), faces=[], error=None), False))
+                old = previous.get(str(path))
+                photos.append(self.view_photo(old,old.get('processed',False)) if old else
+                              self.view_photo(dict(path=str(path), faces=[], error=None), False))
                 self.progress(index+1, len(paths), path.name)
             with self.lock:
                 self.config.pop('input_paths',None)
@@ -393,9 +571,12 @@ class Application:
                     self.config['workspace'] = str(self.home / 'projects' / uuid.uuid4().hex[:12])
                     self.report, self.undo_stack, self.segment, self.detection = None, [], None, None
                 self.config['source'] = str(source)
+                if self.report:
+                    self.report = dict(self.report, photos=copy.deepcopy(photos))
+                    save_json(self.report['report_path'], self.report)
                 self.photos = photos
                 self.persist()
-            return f'已导入 {len(photos)} 张照片，可以浏览或开始识别。'
+            return self.sort_after_import(f'已导入 {len(photos)} 张照片。')
         return self.start_task('导入照片', operation)
 
     def import_drop(self, folder):
@@ -428,22 +609,56 @@ class Application:
                     self.report['photos']=copy.deepcopy(photos)
                     save_json(Path(self.config['workspace'])/'report.json',self.report)
                 self.persist()
-            return f'已追加 {added} 张照片，重复图像已跳过。'
+            return self.sort_after_import(f'已追加 {added} 张照片，重复图像已跳过。')
         return self.start_task('导入照片',operation)
 
-    def recognize(self):
+    def can_sort_library(self):
+        return (bool(self.photos and self.config['references']) and
+                all(Path(self.config[k]).is_file() for k in ('detector','recognition')))
+
+    def sort_after_import(self, message):
+        if self.can_sort_library() and not self.cancel.is_set():
+            self.progress(0, len(self.photos), '正在更新人物相册…')
+            return message + ' ' + self.recognize(inline=True)
+        return message
+
+    def recognize(self, photo_id=None, inline=False):
         with self.lock:
             config = copy.deepcopy(self.config)
-        if not config['source'] or not config['references']:
+            if photo_id is not None:
+                target = next((p for p in self.photos if p['id'] == photo_id), None)
+                if target is None:
+                    raise ValueError('照片已移出图库。')
+                config.update(input_paths=[target['path']], single_photo=True)
+        if not config['source'] or (photo_id is None and not config['references']):
             raise ValueError('请先导入照片并登记至少一位朋友。')
         if not all(Path(config[k]).is_file() for k in ('detector','recognition')):
             raise ValueError('请在模型设置中选择 SCRFD 和识别模型的本地权重。')
         def operation():
             from album.service import run_project
+            def revision(path):
+                try:
+                    stat = Path(path).stat()
+                    return [stat.st_size, stat.st_mtime_ns]
+                except OSError:
+                    return None
+
+            reference_paths = {path for paths in config['references'].values() for path in paths}
+            rules = {k:config.get(k) for k in ('references','reference_faces','threshold','margin','detector','recognition')}
+            rules['files'] = {p:revision(p) for p in reference_paths | {config['detector'],config['recognition']}}
+            signature = hashlib.sha256(json.dumps(rules,sort_keys=True).encode()).hexdigest()
+            batch = photo_id is None and bool(self.photos)
+            revisions = {p['path']:revision(p['path']) for p in self.photos if batch or p['id']==photo_id}
+            if batch:
+                pending = [p['path'] for p in self.photos if p.get('error') or not p.get('processed')
+                           or p.get('album_revision') != [signature,revisions[p['path']]]]
+                if not pending:
+                    return '人物相册已是最新。'
+                config.update(input_paths=pending, defer_report=True)
             self.runtimes.begin_execution('recognize',config['device'])
             managed = self.runtimes.python_for('face') if not self.backend_factory else None
             if managed:
-                if config['device'] == 'cuda' and self.runtimes.records.get('face', {}).get('profile') != 'cu128':
+                if config['device'] == 'cuda' and self.runtimes.records.get('face', {}).get('profile') not in ('cu128','cu13'):
                     raise ValueError('请先在功能中心将人物识别引擎切换为 NVIDIA 方案。')
                 report = self.runtimes.job('face','recognize',{'config':config},self.cancel.is_set,self.progress)
             elif self.backend_factory:
@@ -457,12 +672,38 @@ class Application:
                 if hasattr(backend,'execution_report'):
                     report['execution']=backend.execution_report();self.runtimes.record_execution(report['execution'])
             with self.lock:
+                if report['cancelled'] or self.cancel.is_set():
+                    return '已取消人物分类。'
+                for item in report['photos']:
+                    item['album_revision'] = [signature,revisions.get(item['path'])]
+                if batch:
+                    updates = {item['path']:self.view_photo(item) for item in report['photos']}
+                    merged = [updates.get(p['path'],p) for p in self.photos]
+                    combined = dict(report,photos=merged)
+                    save_json(report['report_path'],combined)
+                    self.report,self.photos = copy.deepcopy(combined),merged
+                    self.undo_stack = [e for e in self.undo_stack if e[0] not in updates]
+                    failures = sum(bool(p['error']) for p in updates.values())
+                    return f'人物相册已更新：处理 {len(updates)} 张，失败 {failures} 张。'
+                if photo_id is not None:
+                    if report['cancelled'] or self.cancel.is_set():
+                        return '已取消照片识别。'
+                    item = report['photos'][0]
+                    if item['error']:
+                        raise ValueError(item['error'])
+                    updated = self.view_photo(item)
+                    photos = [updated if p['id'] == photo_id else p for p in self.photos]
+                    merged = dict(report, photos=photos)
+                    save_json(report['report_path'], merged)
+                    self.report, self.photos = copy.deepcopy(merged), photos
+                    self.undo_stack = [entry for entry in self.undo_stack if entry[0] != item['path']]
+                    return f"当前照片检测到 {len(item['faces'])} 张人脸。"
                 self.report = report
                 self.photos = [self.view_photo(p) for p in report['photos']]
                 self.undo_stack = []
             failures = sum(bool(p['error']) for p in report['photos'])
             return f'{"已停止" if report["cancelled"] else "整理完成"}：{len(report["photos"])} 张，{failures} 张失败，缓存命中 {report["cache_hits"]} 次。'
-        return self.start_task('人物识别', operation)
+        return operation() if inline else self.start_task('人物识别', operation)
 
     def detect_image(self, data):
         from .detection import validate_options, summarize
@@ -497,6 +738,7 @@ class Application:
                 if self.cancel.is_set():
                     return '检测已停止，原结果保持不变。'
                 self.detection = result
+                self.task["image"] = self.edit_target(data["id"], width=result["width"], height=result["height"])
             self.progress(1, 1, '检测完成')
             return f'检测完成：{len(detections)} 个目标。'
         return self.start_task('目标检测', operation)
@@ -563,7 +805,7 @@ class Application:
                 if target.exists():raise ValueError('导出目录已存在，请选择其他目录。')
                 shutil.copytree(folder,target)
                 # Rebase the dataset root without modifying the original fixed version.
-                config=json.loads((target/'data.yaml').read_text(encoding='utf-8'));config['path']=str(target);save_json(target/'data.yaml',config)
+                config=json.loads((target/'data.yaml').read_text(encoding='utf-8'));config.pop('path',None);save_json(target/'data.yaml',config)
                 from .datasets import digest
                 manifest['files']['data.yaml']=digest(target/'data.yaml');save_json(target/'manifest.json',manifest)
                 return {'path':str(target)}
@@ -634,51 +876,7 @@ class Application:
             if not masks:
                 raise ValueError('没有找到分割目标，请调整提示或阈值后重试。')
             export_started = time.perf_counter()
-            combined = np.zeros((height, width), dtype=bool)
-            for mask in masks:
-                if mask.shape != (height, width):
-                    raise ValueError('分割掩码尺寸与图像不一致。')
-                combined |= mask
-            rgba = original.convert('RGBA')
-            combined_alpha = Image.fromarray(combined.astype(np.uint8)*255)
-            rgba.putalpha(combined_alpha)
-            run_id = uuid.uuid4().hex
-            output_dir = work / run_id
-            output_dir.mkdir()
-            mask_path = output_dir / 'mask.png'
-            combined_alpha.save(mask_path)
-            cutout = output_dir / 'cutout.png'
-            rgba.save(cutout)
-            crop = output_dir / 'crop.png'
-            rgba.crop(rgba.getbbox()).save(crop)
-            del rgba, combined_alpha
-            instances = []
-            for index, mask in enumerate(masks):
-                item_path = output_dir / f'instance-{index+1}.png'
-                crop_path = output_dir / f'instance-{index+1}-crop.png'
-                item_mask_path = output_dir / f'instance-{index+1}-mask.png'
-                if len(masks) == 1:
-                    # All three instance outputs equal the combined outputs. Keep
-                    # separate, independently editable files without re-encoding.
-                    shutil.copyfile(mask_path, item_mask_path)
-                    shutil.copyfile(cutout, item_path)
-                    shutil.copyfile(crop, crop_path)
-                    bounds = Image.fromarray(mask).getbbox()
-                else:
-                    alpha = Image.fromarray(mask.astype(np.uint8)*255)
-                    item = original.convert('RGBA')
-                    item.putalpha(alpha)
-                    alpha.save(item_mask_path)
-                    bounds = item.getbbox()
-                    item.save(item_path)
-                    item.crop(bounds).save(crop_path)
-                    del item, alpha
-                instances.append(dict(cutout=self.register(item_path), crop=self.register(crop_path),
-                                      mask=self.register(item_mask_path), bbox=list(bounds)))
-            from .image_ops import segmentation_overlay
-            overlay = segmentation_overlay(original, combined)
-            overlay_path = output_dir / 'overlay.png'
-            Image.fromarray(overlay).save(overlay_path)
+            result = self.write_segment(data['id'], original, masks)
             export_ms = (time.perf_counter() - export_started) * 1000
             self.runtimes.log('Segmentation output performance: ' + json.dumps(dict(
                 export_ms=round(export_ms, 2), total_ms=round((time.perf_counter()-segment_started)*1000, 2),
@@ -686,9 +884,111 @@ class Application:
             with self.lock:
                 if self.cancel.is_set():
                     return '分割已停止，原结果保持不变。'
-                self.segment = dict(photo=data['id'], count=len(masks), instances=instances,
+                self.segment = result
+                self.task["image"] = self.edit_target(data["id"], result)
+            return f'分割完成：{len(masks)} 个掩码，可导出透明 PNG。'
+        return self.start_task('SAM3 分割', operation)
+
+    def write_segment(self, photo_id, original, masks):
+        import numpy as np
+        from PIL import Image
+        width, height = original.size
+        work = self.home / "segments"
+        combined = np.zeros((height, width), dtype=bool)
+        for mask in masks:
+            if mask.shape != (height, width):
+                raise ValueError('分割掩码尺寸与图像不一致。')
+            combined |= mask
+        rgba = original.convert('RGBA')
+        combined_alpha = Image.fromarray(combined.astype(np.uint8)*255)
+        rgba.putalpha(combined_alpha)
+        run_id = uuid.uuid4().hex
+        output_dir = work / run_id
+        output_dir.mkdir()
+        mask_path = output_dir / 'mask.png'
+        combined_alpha.save(mask_path)
+        cutout = output_dir / 'cutout.png'
+        rgba.save(cutout)
+        crop = output_dir / 'crop.png'
+        rgba.crop(rgba.getbbox()).save(crop)
+        del rgba, combined_alpha
+        instances = []
+        for index, mask in enumerate(masks):
+            item_path = output_dir / f'instance-{index+1}.png'
+            crop_path = output_dir / f'instance-{index+1}-crop.png'
+            item_mask_path = output_dir / f'instance-{index+1}-mask.png'
+            if len(masks) == 1:
+                # All three instance outputs equal the combined outputs. Keep
+                # separate, independently editable files without re-encoding.
+                shutil.copyfile(mask_path, item_mask_path)
+                shutil.copyfile(cutout, item_path)
+                shutil.copyfile(crop, crop_path)
+                bounds = Image.fromarray(mask).getbbox()
+            else:
+                alpha = Image.fromarray(mask.astype(np.uint8)*255)
+                item = original.convert('RGBA')
+                item.putalpha(alpha)
+                alpha.save(item_mask_path)
+                bounds = item.getbbox()
+                item.save(item_path)
+                item.crop(bounds).save(crop_path)
+                del item, alpha
+            instances.append(dict(cutout=self.register(item_path), crop=self.register(crop_path),
+                                  mask=self.register(item_mask_path), bbox=list(bounds)))
+        from .image_ops import segmentation_overlay
+        overlay = segmentation_overlay(original, combined)
+        overlay_path = output_dir / 'overlay.png'
+        Image.fromarray(overlay).save(overlay_path)
+        return dict(photo=photo_id, count=len(masks), instances=instances,
                                     width=width, height=height, directory=str(output_dir.resolve()),
                                     mask=self.register(mask_path), cutout=self.register(cutout),
                                     crop=self.register(crop), overlay=self.register(overlay_path))
-            return f'分割完成：{len(masks)} 个掩码，可导出透明 PNG。'
-        return self.start_task('SAM3 分割', operation)
+
+
+    def edit_target(self, photo_id, segment=None, width=None, height=None):
+        return dict(photo=photo_id, name=self.files[photo_id].name,
+                    width=width or segment['width'], height=height or segment['height'], segment=segment)
+
+    def record_image_export(self, path):
+        from PIL import Image
+        with Image.open(path) as image:
+            width, height = image.size
+        with self.lock:
+            target = self.edit_target(self.register(path), width=width, height=height)
+            self.history.append(dict(kind='导出照片', state='completed', seconds=0,
+                                     time=time.strftime('%H:%M:%S'), message=path.name, image=target))
+
+    def refine_segment(self, data):
+        import base64
+        import io
+        import numpy as np
+        from PIL import Image, ImageOps
+        with self.lock:
+            self.require_idle()
+            current = self.segment
+            if not current or (data.get('photo'), data.get('revision')) != (current['photo'], current['mask']):
+                raise ValueError('分割结果已更新，请重新打开编辑器。')
+            changes = data.get('changes', {})
+            instances = current['instances']
+            if not changes or not set(changes).issubset({item['mask'] for item in instances}):
+                raise ValueError('请选择本次分割的遮罩。')
+            with Image.open(self.files[current['photo']]) as source:
+                original = ImageOps.exif_transpose(source).convert('RGB')
+            masks = []
+            for item in instances:
+                key = item['mask']
+                source = io.BytesIO(base64.b64decode(changes[key], validate=True)) if key in changes else self.files[key]
+                with Image.open(source) as image:
+                    if image.size != original.size or image.format != 'PNG':
+                        raise ValueError('遮罩尺寸或格式不匹配。')
+                    mask = np.asarray(image.convert('L')) >= 128
+                if mask.any():
+                    masks.append(mask)
+            if not masks:
+                raise ValueError('所有遮罩均为空，请补回需要保留的部分。')
+            result = self.write_segment(current['photo'], original, masks)
+            self.segment = result
+            self.history.append(dict(kind='修整分割结果', state='completed', seconds=0,
+                                     time=time.strftime('%H:%M:%S'), message=self.files[current['photo']].name,
+                                     image=self.edit_target(current['photo'], result)))
+            return {'ok': True}

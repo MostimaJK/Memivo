@@ -74,7 +74,7 @@ class PerformanceTests(unittest.TestCase):
         backend=module.SAM3Backend()
         bgr=np.arange(18,dtype=np.uint8).reshape(2,3,3)
         mask=np.array([[[0.,1.,0.],[1.,1.,0.]]],dtype=np.float32)
-        tensor=SimpleNamespace(cpu=lambda:SimpleNamespace(numpy=lambda:mask))
+        tensor=[SimpleNamespace(byte=lambda:SimpleNamespace(cpu=lambda:SimpleNamespace(numpy=lambda:mask[0].astype(np.uint8))))]
         result=SimpleNamespace(orig_img=bgr,orig_shape=(2,3),masks=SimpleNamespace(data=tensor))
         rgb,masks=backend._output(result,'unused',True,time.perf_counter())
         np.testing.assert_array_equal(rgb,bgr[...,::-1])

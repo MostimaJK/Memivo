@@ -1,3 +1,7 @@
+# 0.3.14 · Windows x64
+
+便携版包含 Python 与界面依赖。解压后运行 Memivo.exe；系统需要 WebView2。人物与视觉引擎按需安装。权重默认存放在 %LOCALAPPDATA%/Memivo/model，可设置 MEMIVO_MODEL_ROOT 指向其他路径。升级旧版时保留旧权重目录，或将此变量指向旧版 model 文件夹。
+
 # Memivo v0.3.13 Preview
 
 - 單目標分割避免 3 次重複 PNG 編碼，仍保存原有 7 個獨立檔案；多目標輸出保留。

@@ -52,6 +52,10 @@ def create_server(application=None, port=0):
                         return self.json(app.runtimes.residents())
                     if parsed.path == '/api/gpu-memory':
                         return self.json(app.runtimes.gpu_memory.snapshot(refresh=True))
+                    if parsed.path == '/api/task-status':
+                        with app.lock:
+                            task = dict(app.task)
+                        return self.json(task)
                     if parsed.path == '/api/state':
                         return self.json(app.snapshot())
                     if parsed.path == '/api/image':
@@ -68,13 +72,17 @@ def create_server(application=None, port=0):
                         def encode():
                             with Image.open(path) as image:
                                 image = ImageOps.exif_transpose(image)
+                                if size == 'edit-source':
+                                    buffer = io.BytesIO()
+                                    image.convert('RGBA').save(buffer, format='PNG')
+                                    return buffer.getvalue()
                                 if size != 'full':
                                     image.thumbnail((440, 330) if size == 'thumb' else (2200, 2200))
                                 buffer = io.BytesIO()
                                 image.convert('RGB').save(buffer, format='JPEG', quality=85)
                                 return buffer.getvalue()
                         content = images.get(key, encode)
-                        return self.send_bytes(content, 'image/jpeg')
+                        return self.send_bytes(content, 'image/png' if size == 'edit-source' else 'image/jpeg')
                     return self.json({'error':'未知接口'}, 404)
                 path = (dist / unquote(parsed.path).lstrip('/')).resolve()
                 if dist.resolve() not in path.parents and path != dist.resolve():
@@ -94,7 +102,7 @@ def create_server(application=None, port=0):
             try:
                 length = int(self.headers.get('Content-Length', 0))
                 route = parsed.path.removeprefix('/api/')
-                if route == 'upload-image':
+                if route in ('upload-image', 'export-edited'):
                     from album.core import IMAGE_SUFFIXES
                     from PIL import Image
                     values=parse_qs(parsed.query)
@@ -110,7 +118,7 @@ def create_server(application=None, port=0):
                         # before the client receives the useful JSON error response.
                         if length<=1024*1024:self.rfile.read(length)
                         raise
-                    folder=app.home/'imports'/batch
+                    folder=app.home/('exports' if route == 'export-edited' else 'imports')/batch
                     folder.mkdir(parents=True,exist_ok=True)
                     # Keep the original display name; isolate collisions inside this owned batch.
                     target=folder/name
@@ -127,8 +135,11 @@ def create_server(application=None, port=0):
                         temporary.rename(target)
                     finally:
                         temporary.unlink(missing_ok=True)
+                    if route == 'export-edited':
+                        app.record_image_export(target)
                     return self.json({'path':str(target.resolve()),'folder':str(folder.resolve())})
-                if not 0 <= length <= 1024*1024:
+                limit = 64*1024*1024 if route == 'segment-refine' else 1024*1024
+                if not 0 <= length <= limit:
                     raise ValueError('请求过大。')
                 data = json.loads(self.rfile.read(length) or b'{}')
                 if route == 'pick':

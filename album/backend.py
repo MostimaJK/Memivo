@@ -10,10 +10,18 @@ class FaceBackend:
     def __init__(self, detector_path, recognition_path, device='cpu'):
         import cv2
         import onnxruntime as ort
-        from insightface.model_zoo import get_model
-        from insightface.utils import face_align
+        try:
+            from insightface.model_zoo import get_model
+            from insightface.utils import face_align
+            self.align = lambda image, points: face_align.norm_crop(image, landmark=points, image_size=112)
+        except ModuleNotFoundError as exc:
+            if exc.name != 'insightface':
+                raise
+            from .scrfd import Detector, aligned_face
+            get_model = None
+            self.align = aligned_face
 
-        self.cv2, self.face_align = cv2, face_align
+        self.cv2 = cv2
         for path in (detector_path, recognition_path):
             if not Path(path).is_file():
                 raise FileNotFoundError(f'请选择已有的本地 ONNX 权重：{path}')
@@ -40,11 +48,14 @@ class FaceBackend:
         detector_options=ort.SessionOptions()
         detector_options.enable_profiling=True
         detector_options.profile_file_prefix=str(Path(self.profile_dir.name)/'detector')
-        self.detector = get_model(str(detector_path), providers=providers,sess_options=detector_options)
-        if self.detector is None or getattr(self.detector, 'taskname', '') != 'detection':
-            raise ValueError('人脸检测器需要 InsightFace 支持的 SCRFD ONNX 模型。')
-        self.detector.prepare(ctx_id=0 if device == 'cuda' else -1,
-                              input_size=(640, 640), det_thresh=0.5)
+        if get_model is None:
+            self.detector = Detector(ort.InferenceSession(str(detector_path), sess_options=detector_options, providers=providers))
+        else:
+            self.detector = get_model(str(detector_path), providers=providers,sess_options=detector_options)
+            if self.detector is None or getattr(self.detector, 'taskname', '') != 'detection':
+                raise ValueError('人脸检测器需要 InsightFace 支持的 SCRFD ONNX 模型。')
+            self.detector.prepare(ctx_id=0 if device == 'cuda' else -1,
+                                  input_size=(640, 640), det_thresh=0.5)
         if device == 'cuda':
             self.detector.session.disable_fallback()
         if provider not in self.session.get_providers() or provider not in self.detector.session.get_providers():
@@ -62,6 +73,9 @@ class FaceBackend:
         self.model_id = fingerprint(recognition_path)
         self.cache_id = self.model_id + ':' + fingerprint(detector_path) + ':rgb112-v1-scrfd640-exif'
 
+        if get_model is None:
+            self.cache_id += ":native-scrfd-v1"
+
     def extract(self, image_path):
         from PIL import Image, ImageOps
         with Image.open(image_path) as image:
@@ -73,7 +87,7 @@ class FaceBackend:
         self.capture_profile('detector',self.detector.session)
         faces = []
         for box, points in zip(boxes, landmarks if landmarks is not None else []):
-            aligned = self.face_align.norm_crop(bgr, landmark=points, image_size=112)
+            aligned = self.align(bgr, points)
             # Same RGB [-1,1] contract as official LVFace inference; image is aligned first.
             tensor = aligned[:, :, ::-1].transpose(2, 0, 1)[None].astype(self.dtype)
             tensor = np.ascontiguousarray((tensor / self.dtype(255) - self.dtype(.5)) / self.dtype(.5))

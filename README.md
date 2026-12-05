@@ -8,7 +8,7 @@ Memivo 是一款在本機執行的桌面影像工作台，整合人物相簿、�
 
 以 **Python + React + TypeScript + Adobe React Spectrum 2** 建構，透過 pywebview 與系統 WebView2 提供桌面介面。照片留在本機處理；AI 引擎與模型權重僅在使用者要求時下載。
 
-**目前版本：v0.3.13 Preview · Windows x64**
+**目前版本：v0.3.14 · Windows x64**
 
 [第一次使用](#first-use) · [環境需求](#requirements) · [功能截圖](#screenshots) · [原始碼啟動](#from-source) · [授權說明](#licensing)
 
@@ -33,15 +33,11 @@ Memivo 是一款在本機執行的桌面影像工作台，整合人物相簿、�
 
 ## 第一次使用（First use）
 
-建議先跑通一張照片的 CPU 偵測，再加入 SAM3 或人物識別。
+解壓完整 Windows x64 ZIP，雙擊 Memivo.exe。圖庫與編輯器可離線啟動，無需另外安裝 Python 或 Node.js。Windows 需要 WebView2 Runtime。
 
-1. **準備介面**：下載完整 Release ZIP，安裝 Python 3.12 x64 與 WebView2，解壓縮後啟動 `Memivo.exe`。
-2. **安裝引擎**：在「功能中心」安裝視覺 AI 引擎，第一次先選 CPU。
-3. **取得權重**：在官方模型目錄選 YOLO11 → 目標偵測 → `yolo11n.pt`，查看條款後下載。
-4. **儲存設定**：掃描模型，選擇該權重與 CPU，儲存。多個模型時請明確選擇。
-5. **開始使用**：匯入少量照片，在「偵測與計數」執行一次偵測，查看框與數量。
-
-只想先熟悉介面或手動標註，可以暫不安裝 AI 引擎。官方預訓練類別不包含所有物品；自訂筆款、零件等目標通常需要另外標註與訓練。CPU 是流程驗證起點，不代表每個模型的推薦效能配置。
+1. 在照片圖庫匯入照片，打開合照，點「自動檢測」。
+2. 首次使用依提示安裝人物引擎，從官方來源取得模型，在模型設定中選擇檢測與識別權重。
+3. 點選臉框、填入姓名並保存。在人物相簿核對匹配結果，匯出每個人的照片。
 
 完整步驟、人物相簿／分割／訓練操作與常見問題，請看 **[首次使用指南](docs/FIRST_USE.md)**。如需繁體介面，於設定將 Language 改為「繁體中文」後儲存。
 
@@ -51,27 +47,27 @@ Memivo 是一款在本機執行的桌面影像工作台，整合人物相簿、�
 
 ## 環境需求
 
-| 項目 | EXE 預覽包 | 原始碼啟動 |
+| 項目 | EXE 發布包 | 原始碼啟動 |
 | --- | --- | --- |
 | 作業系統 | Windows 10/11 x64 | 本版以 Windows 為主要驗收平台 |
-| Python | 建議 3.12 x64；支援 3.10–3.12 | 同左 |
+| Python | 內含 3.12 x64 | 支援 3.10–3.12 |
 | WebView2／.NET | 需要 | 需要桌面宿主環境 |
 | Node.js LTS | 不需要 | 需要，用來建構前端 |
 | 獨立顯示卡 | 非必要，可先使用 CPU | 同左 |
-| 網路與磁碟 | 首次安裝介面／引擎與下載模型時需要；預留對應空間 | 另需 npm 相依套件 |
+| 網路與磁碟 | 安裝可選引擎與下載模型時需要；預留對應空間 | 另需 npm 相依套件 |
 
 官方來源：[Python](https://www.python.org/downloads/windows/) · [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) · [Node.js](https://nodejs.org/)。視覺引擎估計 CPU 約 1–3 GB、NVIDIA 約 4–10 GB，實際依套件而異，另加權重與資料空間。
 
 
 ## 下載與啟動
 
-在另一台 Windows 電腦使用時，建議下載 [Windows 預覽版 ZIP](https://github.com/MostimaJK/Memivo/releases/download/v0.3.13-preview/Memivo-0.3.13-preview-windows-x64.zip)。
+在另一台 Windows 電腦使用時，建議下載 [Windows 正式版 ZIP](https://github.com/MostimaJK/Memivo/releases)。
 
-1. 安裝 **Python 3.12 x64** 與 **Microsoft Edge WebView2 Runtime**。輕量啟動器使用 Windows 10/11 上的 .NET Framework 4.x。
-2. 將**整個 ZIP** 解壓縮至可寫入的資料夾，讓 `Memivo.exe`、`app/` 與 `model/` 維持同一層。
-3. 按兩下 `Memivo.exe`。首次啟動會建立獨立的介面環境並下載相依套件；此發布包**不需要 Node.js**。
-4. 前往「功能中心」安裝需要的 AI 引擎。程式會偵測硬體，提供 CPU 或符合條件的 NVIDIA 安裝方案。
-5. 從功能中心下載官方權重，或自行將權重放入對應的 `model/` 子資料夾，再於設定中按「掃描模型」。
+1. 確認已安裝 **Microsoft Edge WebView2 Runtime**。輕量啟動器使用 Windows 10/11 上的 .NET Framework 4.x。
+2. 將**整個 ZIP** 解壓縮至可寫入的資料夾，讓 `Memivo.exe`、`app/` 與 `runtime/` 維持同一層。
+3. 按兩下 `Memivo.exe`。已內含 Python 與介面套件；此發布包**不需要 Node.js**。
+4. 前往「設定」安裝需要的 AI 引擎。程式會偵測硬體，提供 CPU 或符合條件的 NVIDIA 安裝方案。
+5. 從設定下載官方權重，或自行將權重放入對應的 `model/` 子資料夾，再於設定中按「掃描模型」。
 
 此版本使用外部相依套件，未內附 Python、AI 引擎、模型權重或顯示卡驅動程式。應用程式資料儲存在 `%LOCALAPPDATA%/Memivo/`，權重則位於 EXE 旁的 `model/`。
 

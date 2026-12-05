@@ -7,15 +7,15 @@ import {style} from '@react-spectrum/s2/style' with {type:'macro'};
 import ImageIcon from '@react-spectrum/s2/icons/Image';
 import Play from '@react-spectrum/s2/icons/Play';
 import Export from '@react-spectrum/s2/icons/Export';
-import {asset, type State} from './api';
+import {asset, type Photo, type State} from './api';
 import {useI18n} from './i18n';
 
 const full = style({width:'full'});
-type Props = {state:State|null; selected:string; busy:boolean; onSelect:(id:string)=>void;
+type Props = {onEdit:(photo:Photo)=>void;state:State|null; selected:string; busy:boolean; onSelect:(id:string)=>void;
     onImport:()=>void; onSettings:()=>void; onExport:()=>void; onFeatures:()=>void; onOpenLogs:()=>void;
     onAction:(route:string,data?:unknown)=>void;onDetect:(options:unknown)=>void; onSegment:(bbox:number[])=>void};
 
-export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onSettings,onExport,onFeatures,onOpenLogs,onAction,onDetect,onSegment}:Props) {
+export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onSettings,onExport,onFeatures,onOpenLogs,onAction,onDetect,onSegment,onEdit}:Props) {
     const {t}=useI18n();
     const [conf,setConf]=useState(.25), [iou,setIou]=useState(.7);
     const [fullLabels,setFullLabels]=useState(false),[hovered,setHovered]=useState<number|null>(null);
@@ -29,10 +29,10 @@ export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onSett
     const width=result?.width||photo?.width||1, height=result?.height||photo?.height||1;
     const chosen=active===null?null:result?.detections[active];
     return <div className="segment-layout detection-layout"><div className="segment-main">
-      <div className="editor-toolbar"><Picker aria-label={t('选择图像')} value={selected||null} onChange={key=>onSelect(String(key))} placeholder={t('选择一张照片')}>
+      <div className="editor-toolbar">{photo&&<ActionButton onPress={()=>onEdit(photo)}>{t('编辑照片副本')}</ActionButton>}<Picker aria-label={t('选择图像')} value={selected||null} onChange={key=>onSelect(String(key))} placeholder={t('选择一张照片')}>
         {(state?.photos||[]).map(p=><PickerItem id={p.id} key={p.id}>{p.name}</PickerItem>)}</Picker>
         {!!state?.photos.length&&<ActionButton onPress={onImport} isDisabled={busy}>{t('导入单张图像')}</ActionButton>}
-        <Button variant={showResult&&result?'accent':'secondary'} aria-pressed={!!result&&showResult} aria-label={t('检测显示方式')} onPress={()=>setShowResult(!showResult)} isDisabled={!result}>{showResult&&result?'Result':t('原图')}</Button>
+        {result&&<Button variant={showResult&&result?'accent':'secondary'} aria-pressed={!!result&&showResult} aria-label={t('检测显示方式')} onPress={()=>setShowResult(!showResult)} isDisabled={!result}>{showResult&&result?t('检测结果'):t('原图')}</Button>}
         {result&&<ActionButton aria-pressed={fullLabels} onPress={()=>setFullLabels(!fullLabels)}>{fullLabels?t('完整标签'):t('自动精简标签')}</ActionButton>}
         {result&&<span className="microcopy">{t('显示 {0} / {1} 个目标',[visible.length,result.total])}</span>}
       </div>
@@ -44,7 +44,7 @@ export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onSett
             <text x={item.bbox[0]} y={item.bbox[1]} dx="0.2em" dy="1.2em" fill="white" stroke="#202124" paintOrder="stroke" style={{fontSize:'calc(12px / var(--image-scale))',strokeWidth:'calc(3px / var(--image-scale))'}}>{fullLabels||visible.length<=6||active===item.index||hovered===item.index?`${item.index+1} · ${item.name.slice(0,30)} ${Math.round(item.confidence*100)}%`:String(item.index+1)}</text>
           </g>)}
         </svg>}
-      </ImageViewport>:<div className="canvas-empty"><ImageIcon/><h3>{t('看见每一个目标')}</h3><p>{t('导入图像，检测位置，并按类别统计数量。')}</p><Button variant="secondary" onPress={onImport}>{t('导入单张图像')}</Button></div>}</div>
+      </ImageViewport>:<div className="canvas-empty"><ImageIcon/><h3>{t('选择一张照片')}</h3><p>{t('导入图像，检测位置，并按类别统计数量。')}</p><Button variant="secondary" onPress={onImport}>{t('导入单张图像')}</Button></div>}</div>
       {result&&<div className="result-strip" role="status"><strong>{t('检测完成 · {0} 个目标',[result.total])}</strong><span>{result.counts.map(c=>`${c.name} × ${c.count}`).join(' · ')||t('未检测到目标，可调整阈值或更换模型。')}</span></div>}
       <div className="canvas-caption"><span>{photo?.name||t('尚未选择图像')}</span><span>{result?t('检测结果仅代表当前图像'):t('尚未运行检测')}</span></div>
     </div><aside className="segment-controls detection-controls">

@@ -13,22 +13,20 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--check',action='store_true');args=parser.parse_args()
     home=Path(os.environ.get('MEMIVO_RELEASE_HOME',Path.home()/'AppData/Local/Memivo'))
     home.mkdir(parents=True,exist_ok=True)
-    python=home/'ui/Scripts/python.exe'
-    info=dict(python=sys.version.split()[0],interpreter=sys.executable,frontend=(ROOT/'frontend/dist/index.html').is_file(),
-              ui_environment=python.is_file(),data=os.environ.get('MEMIVO_HOME'),model_root=os.environ.get('MEMIVO_MODEL_ROOT'),app=str(ROOT))
+    sys.path.insert(0,str(ROOT))
+    import numpy, PIL, webview
+    from desktop.application import Application
+    if not (ROOT/'frontend/dist/index.html').is_file():
+        raise RuntimeError('Extract the complete ZIP; the interface is missing.')
+    from webview.platforms.winforms import _is_chromium
+    if not _is_chromium():
+        raise RuntimeError('Install Microsoft Edge WebView2 Runtime and .NET Framework 4.6.2 or later.')
     if args.check:
-        (home/'release-check.json').write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding='utf-8')
-        print(json.dumps(info,ensure_ascii=False),flush=True)
-        return 0 if info['frontend'] and (3,10)<=sys.version_info[:2]<=(3,12) else 1
-    if not info['frontend']:raise RuntimeError('The prebuilt frontend is missing. Extract the complete ZIP.')
-    if not python.is_file():
-        print('Creating the isolated UI environment…',flush=True)
-        subprocess.run([getattr(sys,'_base_executable',sys.executable),'-m','venv',str(home/'ui')],check=True)
-    check=subprocess.run([str(python),'-c','import numpy,PIL,webview'],capture_output=True)
-    if check.returncode:
-        print('Downloading UI dependencies. AI engines are installed separately in Feature center.',flush=True)
-        subprocess.run([str(python),'-m','pip','install','-r',str(ROOT/'requirements-spectrum.txt')],check=True)
-    subprocess.run([str(python),str(ROOT/'spectrum_app.py')],cwd=ROOT,check=True)
+        info=dict(python=sys.version,interpreter=sys.executable,frontend=True,app=str(ROOT))
+        (home/'release-check.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
+        return 0
+    from spectrum_app import main as launch
+    launch()
     return 0
 
 

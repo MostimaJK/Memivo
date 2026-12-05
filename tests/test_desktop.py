@@ -66,6 +66,22 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(restored.photos),1)
         self.assertFalse(restored.photos[0]['processed'])
 
+    def test_delete_person_and_keep_export_preference_after_restart(self):
+        self.setup_recognition()
+        self.app.action('person-note',{'name':'小明','note':'test'})
+        destination=str(self.root/'相册导出')
+        self.app.action('preferences',{'language':'zh-CN','album_export_dir':destination})
+        self.app.action('delete-album',{'name':'小明'})
+        restored=Application(self.app.home)
+        self.assertEqual(restored.preferences['album_export_dir'],destination)
+        self.assertNotIn('小明',restored.config['references'])
+        self.assertNotIn('小明',restored.config['person_notes'])
+        face=restored.photos[0]['faces'][0]
+        self.assertIsNone(face['identity'])
+        self.assertFalse(face['candidates'])
+        self.assertTrue(Path(restored.photos[0]['path']).is_file())
+        self.assertTrue(self.ref.is_file())
+
     def test_language_preferences_persist_without_changing_project(self):
         original_config = self.app.config.copy()
         for language in ('en-US', 'zh-TW', 'zh-CN'):
