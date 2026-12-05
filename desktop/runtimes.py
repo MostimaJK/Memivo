@@ -252,7 +252,8 @@ class RuntimeManager:
                 raise RuntimeError('Operation cancelled.')
             if process.returncode:
                 detail='\n'.join(tail)[-2400:] or 'No output was produced by the subprocess.'
-                message=f'Engine command failed (exit {process.returncode}).\n{detail}\nLog: {log_path}'
+                reason = detail.strip().splitlines()[-1][:200]
+                message = f'引擎任务失败（退出码 {process.returncode}）：{reason}。详情见任务日志。'
                 failure=dict(message=message,returncode=process.returncode,log_file=str(log_path),
                              time=time.strftime('%Y-%m-%d %H:%M:%S'),feature=self.last_feature)
                 with self.lock:

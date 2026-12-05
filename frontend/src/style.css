@@ -357,3 +357,12 @@ img.brand-mark{width:36px;height:36px;object-fit:contain;flex-shrink:0}
 .inline-model-picker button[aria-haspopup]:hover{border-color:#7b8492}
 .inline-model-picker button[aria-haspopup]:focus-visible{outline:2px solid #365af5;outline-offset:2px}
 .source-preference{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0;border-top:1px solid #8883}
+
+.appearance-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 12px;background:var(--spectrum-gray-50);border:1px solid var(--spectrum-gray-300);border-radius:12px}
+.appearance-row strong,.appearance-row small{display:block;overflow-wrap:anywhere}.appearance-row small,.album-policy small{opacity:.78}
+.review-tools,.body-options{display:flex;align-items:center;gap:6px}.body-options{flex-wrap:wrap}.body-options strong{flex-basis:100%}
+.review-tools button{display:grid;place-items:center;width:34px;height:34px;border:0;border-radius:8px;cursor:pointer}.review-tools svg{width:18px;height:18px}
+.review-tools .accept{background:#e2f5ea;color:#12633b}.review-tools .reject{background:#ffebea;color:#a02d32}
+.dark .review-tools .accept{background:#213c30;color:#8ee3b0}.dark .review-tools .reject{background:#48292d;color:#ffa3a8}
+.review-tools button:focus-visible{outline:2px solid currentColor;outline-offset:2px}.review-tools button:hover{filter:brightness(.94)}.review-tools button:disabled{opacity:.45;cursor:default}
+.album-policy{display:grid;gap:10px;margin:16px 0}.album-policy small{line-height:1.5}

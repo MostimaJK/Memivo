@@ -7,18 +7,18 @@ from .core import fingerprint, unit
 
 
 class FaceBackend:
-    def __init__(self, detector_path, recognition_path, device='cpu'):
+    def __init__(self, detector_path, recognition_path, device='cpu', *, lazy=False):
         import cv2
         import onnxruntime as ort
         try:
-            from insightface.model_zoo import get_model
+            from insightface.model_zoo.retinaface import RetinaFace
             from insightface.utils import face_align
             self.align = lambda image, points: face_align.norm_crop(image, landmark=points, image_size=112)
         except ModuleNotFoundError as exc:
             if exc.name != 'insightface':
                 raise
             from .scrfd import Detector, aligned_face
-            get_model = None
+            RetinaFace = None
             self.align = aligned_face
 
         self.cv2 = cv2
@@ -27,6 +27,21 @@ class FaceBackend:
                 raise FileNotFoundError(f'请选择已有的本地 ONNX 权重：{path}')
         if device not in {'cpu', 'cuda'}:
             raise ValueError('device 必须是 cpu 或 cuda')
+        self.model_id = fingerprint(recognition_path)
+        self.cache_id = self.model_id + ':' + fingerprint(detector_path) + ':rgb112-v1-scrfd640-exif'
+
+        if RetinaFace is None:
+            self.cache_id += ":native-scrfd-v1"
+
+        self.providers = []
+        self.requested_device = device
+        self.on_execution = lambda report: None
+        self._arguments = (ort, RetinaFace, detector_path, recognition_path, device)
+        self._ready = False
+        if not lazy:
+            self._load(*self._arguments)
+
+    def _load(self, ort, RetinaFace, detector_path, recognition_path, device):
         if device == 'cuda' and hasattr(ort, 'preload_dlls'):
             ort.preload_dlls(directory='')
         provider = 'CUDAExecutionProvider' if device == 'cuda' else 'CPUExecutionProvider'
@@ -34,10 +49,9 @@ class FaceBackend:
             raise RuntimeError(f'{provider} 不可用；检查 ONNX Runtime、CUDA、cuDNN。')
         providers = [provider, 'CPUExecutionProvider'] if device == 'cuda' else [provider]
         import tempfile
-        self.profile_dir=tempfile.TemporaryDirectory(prefix='memivo-face-')
+        self.profile_dir=tempfile.TemporaryDirectory(prefix='memivo-face-', ignore_cleanup_errors=True)
         self.requested_device=device
         self.profile_counts={}
-        self.on_execution=lambda report:None
         options = ort.SessionOptions()
         options.enable_profiling=True
         options.profile_file_prefix=str(Path(self.profile_dir.name)/'recognition')
@@ -48,10 +62,11 @@ class FaceBackend:
         detector_options=ort.SessionOptions()
         detector_options.enable_profiling=True
         detector_options.profile_file_prefix=str(Path(self.profile_dir.name)/'detector')
-        if get_model is None:
-            self.detector = Detector(ort.InferenceSession(str(detector_path), sess_options=detector_options, providers=providers))
+        detector_session = ort.InferenceSession(str(detector_path), sess_options=detector_options, providers=providers)
+        if RetinaFace is None:
+            self.detector = Detector(detector_session)
         else:
-            self.detector = get_model(str(detector_path), providers=providers,sess_options=detector_options)
+            self.detector = RetinaFace(model_file=str(detector_path), session=detector_session)
             if self.detector is None or getattr(self.detector, 'taskname', '') != 'detection':
                 raise ValueError('人脸检测器需要 InsightFace 支持的 SCRFD ONNX 模型。')
             self.detector.prepare(ctx_id=0 if device == 'cuda' else -1,
@@ -60,7 +75,7 @@ class FaceBackend:
             self.detector.session.disable_fallback()
         if provider not in self.session.get_providers() or provider not in self.detector.session.get_providers():
             raise RuntimeError('所选执行后端未成功启用，停止任务，避免把 CPU 回退误报为 GPU。')
-        self.providers = self.session.get_providers()
+        self.providers[:] = self.session.get_providers()
         self.input = self.session.get_inputs()[0]
         shape = self.input.shape
         if (len(shape) != 4 or shape[1:] != [3, 112, 112]
@@ -69,14 +84,11 @@ class FaceBackend:
         if self.input.type not in {'tensor(float)', 'tensor(float16)'}:
             raise ValueError(f'不支持输入类型：{self.input.type}')
         self.dtype = np.float16 if self.input.type == 'tensor(float16)' else np.float32
-        # Includes detector/preprocessing policy; do not mix embedding spaces.
-        self.model_id = fingerprint(recognition_path)
-        self.cache_id = self.model_id + ':' + fingerprint(detector_path) + ':rgb112-v1-scrfd640-exif'
-
-        if get_model is None:
-            self.cache_id += ":native-scrfd-v1"
+        self._ready = True
 
     def extract(self, image_path):
+        if not self._ready:
+            self._load(*self._arguments)
         from PIL import Image, ImageOps
         with Image.open(image_path) as image:
             rgb = np.asarray(ImageOps.exif_transpose(image).convert('RGB'))
@@ -107,6 +119,8 @@ class FaceBackend:
 
     def execution_report(self):
         from desktop.execution import face_execution
+        if not self._ready:
+            return face_execution(self.requested_device, {})
         self.capture_profile('detector',self.detector.session)
         self.capture_profile('recognition',self.session)
         result=face_execution(self.requested_device,self.profile_counts)

@@ -50,13 +50,16 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
               'reference_errors': [], 'cache_hits': 0}
     try:
         gallery = {}
+        reference_total = sum(map(len, config['references'].values()))
+        reference_index = 0
         for name, references in config['references'].items():
             gallery[name] = []
             for path in references:
                 if cancelled():
                     report['cancelled'] = True
                     break
-                progress(0, len(paths), f'登记参考照：{name}')
+                progress(reference_index, reference_total, f'读取人物参考照：{name}')
+                reference_index += 1
                 try:
                     faces = extract(path)
                     selected = config.get('reference_faces', {}).get(name, {}).get(path)
@@ -85,6 +88,7 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
             old = json.loads(report_path.read_text(encoding='utf-8'))
             if old.get('model_id') == backend.model_id:
                 previous = {p['path']: p for p in old['photos']}
+        progress(0, len(paths), '正在匹配图库照片…')
         for index, path in enumerate(paths):
             if cancelled():
                 report['cancelled'] = True
@@ -120,7 +124,7 @@ def run_project(config, backend, progress=lambda done, total, message: None, can
             except Exception as exc:
                 photo['error'] = str(exc)
             report['photos'].append(photo)
-            progress(index + 1, len(paths), path.name)
+            progress(index + 1, len(paths), f'匹配图库照片 · {path.name}')
         report['elapsed_seconds'] = round(time.perf_counter() - started, 3)
         report['cache_hits'] = hits
         # Cancelled runs preserve an existing completed report and its human decisions.

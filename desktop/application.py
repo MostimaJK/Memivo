@@ -77,6 +77,9 @@ class Application:
             saved_dir = stored_preferences.get('album_export_dir')
             if isinstance(saved_dir, str) and Path(saved_dir).is_absolute():
                 self.preferences['album_export_dir'] = saved_dir
+            for key in ('auto_classify_import','use_appearance'):
+                if isinstance(stored_preferences.get(key),bool):
+                    self.preferences[key]=stored_preferences[key]
             if stored_preferences.get('release_after_task') is True:
                 self.preferences['release_after_task'] = True
             if stored_preferences.get('language') in ('zh-CN', 'zh-TW', 'en-US'):
@@ -284,6 +287,16 @@ class Application:
             return self.start_task('下载官方模型',download)
         if route.startswith('dataset-') or route.startswith('training-'):
             return self.learning_action(route,data)
+        if route == 'album-policy':
+            key,value=data.get('key'),data.get('enabled')
+            if key not in ('auto_classify_import','use_appearance') or not isinstance(value,bool):
+                raise ValueError('无效的人物相册设置。')
+            with self.lock:
+                self.require_idle()
+                updated=dict(self.preferences,**{key:value})
+                save_json(self.home/'preferences.json',updated)
+                self.preferences=updated
+            return {'ok':True}
         if route == 'vision-release-policy':
             with self.lock:
                 self.require_idle()
@@ -346,6 +359,33 @@ class Application:
             with self.lock:
                 photo = next((p for p in self.photos if p['id']==data.get('id')),None)
                 return {'current':current_face_result(photo,self.config)}
+        if route == 'classify-person':
+            name = data.get('name')
+            with self.lock:
+                if not self.config['references'].get(name):
+                    raise ValueError('请先为这个人物登记参考照。')
+                if not self.photos:
+                    raise ValueError('请先向图库导入照片。')
+            def classify():
+                status = self.recognize(inline=True)
+                if self.cancel.is_set():
+                    return status
+                with self.lock:
+                    accepted = pending = unresolved = 0
+                    for photo in self.photos:
+                        bodies = [b for b in photo.get('appearance', []) if b['name'] == name]
+                        accepted += bool(any(f.get('identity') == name and f['status'] in ('matched','confirmed') for f in photo['faces'])
+                                         or any(b['status'] == 'confirmed' for b in bodies))
+                        pending += any(b['status'] == 'pending' for b in bodies)
+                        unresolved += (any(c['name'] == name for c in photo.get('appearance_choices', []))
+                                       and self.preferences.get('use_appearance',True)
+                                       and not any(a['name'] == name for a in photo.get('appearance_anchors', []))
+                                       and not any(b.get('manual') and b['status']=='confirmed' for b in bodies))
+                summary = f'{name}：已归档 {accepted} 张，外观待确认 {pending} 张。'
+                if unresolved:
+                    summary += f' 请在 {unresolved} 张参考照中选定人体框。'
+                return summary + ' ' + status
+            return self.start_task('识别图像分类', classify)
         if route == 'recognize':
             return self.recognize(data.get('id'), detector=data.get('detector'))
         if route == 'reveal-photo':
@@ -372,6 +412,8 @@ class Application:
                     if person not in self.config['references']:
                         raise ValueError('请选择已登记的人物。')
                     report['export_person'] = person
+                    for photo in report['photos']:
+                        photo['appearance'] = [b for b in photo.get('appearance',[]) if b['name']==person]
                     for photo in report['photos']:
                         photo['faces'] = [f for f in photo['faces'] if f.get('identity')==person]
             def export():
@@ -446,12 +488,63 @@ class Application:
                     raise ValueError('人物或备注无效。')
                 self.config.setdefault('person_notes', {})[name] = note
                 self.persist()
+            elif route == 'mark-body':
+                name=data.get('name')
+                if name not in self.config['references'] or not self.report:
+                    raise ValueError('请先点选人脸并登记人物，再补充外观参考。')
+                photo=next((p for p in self.photos if p['id']==data.get('id')),None)
+                box=data.get('bbox')
+                if not photo or not isinstance(box,list) or len(box)!=4 or not all(type(v) is int for v in box):
+                    raise ValueError('请选择一个人体范围。')
+                l,t,r,b=box
+                if not (0<=l<r<=photo.get('width',0) and 0<=t<b<=photo.get('height',0) and r-l>=12 and b-t>=32):
+                    raise ValueError('框太小或超出照片，请框住完整人物。')
+                from album.core import fingerprint
+                report=copy.deepcopy(self.report)
+                item=next(p for p in report['photos'] if p['path']==photo['path'])
+                digest=fingerprint(photo['path'])
+                if item.get('sha256') and item['sha256']!=digest:
+                    raise ValueError('照片已更改，请重新检测。')
+                bodies=[entry for entry in item.get('appearance',[]) if entry['bbox']!=box]
+                bodies.append(dict(name=name,bbox=box,status='confirmed',manual=True))
+                item.update(appearance=bodies,sha256=digest)
+                save_json(report['report_path'],report)
+                self.report=report
+                photo.update(appearance=copy.deepcopy(bodies),sha256=digest)
+                return self.action('classify-person',dict(name=name))
+            elif route in ('appearance-review','appearance-anchor'):
+                photo = next(p for p in self.photos if p['id']==data['id'])
+                if route=='appearance-anchor':
+                    if not any(c['name']==data['name'] and data['bbox'] in c['boxes'] for c in photo.get('appearance_choices',[])):
+                        raise ValueError('请重新选择人物范围。')
+                    report=copy.deepcopy(self.report)
+                    item=next(p for p in report['photos'] if p['path']==photo['path'])
+                    anchors=[a for a in item.get('appearance_anchors',[]) if a['name']!=data['name'] and a['bbox']!=data['bbox']]
+                    anchors.append(dict(name=data['name'],bbox=data['bbox']))
+                    item['appearance_anchors']=anchors
+                    save_json(report['report_path'],report)
+                    self.report=report
+                    photo['appearance_anchors']=anchors
+                    return self.start_task('更新外观候选',self.update_appearance)
+                decision = data['status']
+                if decision not in ('confirmed','rejected'):
+                    raise ValueError('无效的复核操作。')
+                report = copy.deepcopy(self.report)
+                item = next(p for p in report['photos'] if p['path']==photo['path'])
+                body = next((b for b in item.get('appearance',[]) if b['name']==data['name'] and b['bbox']==data['bbox']),None)
+                if body is None or body['name'] not in self.config['references']:
+                    raise ValueError('候选已更新。')
+                body['status'] = decision
+                save_json(report['report_path'],report)
+                self.report = report
+                photo['appearance'] = copy.deepcopy(item['appearance'])
             elif route == 'delete-album':
                 name = data.get('name')
                 if name not in self.config['references']:
                     raise ValueError('请选择已登记的人物。')
                 def clear_identity(photos):
                     for photo in photos:
+                        photo['appearance'] = [b for b in photo.get('appearance',[]) if b['name']!=name]
                         for face in photo.get('faces', []):
                             candidates = face.get('candidates', [])
                             if any(c['name'] == name for c in candidates):
@@ -656,7 +749,7 @@ class Application:
                 all(Path(self.config[k]).is_file() for k in ('detector','recognition')))
 
     def sort_after_import(self, message):
-        if self.can_sort_library() and not self.cancel.is_set():
+        if self.preferences.get('auto_classify_import',True) and self.can_sort_library() and not self.cancel.is_set():
             self.progress(0, len(self.photos), '正在更新人物相册…')
             return message + ' ' + self.recognize(inline=True)
         return message
@@ -715,7 +808,12 @@ class Application:
             with self.lock:
                 if report['cancelled'] or self.cancel.is_set():
                     return '已取消人物分类。'
+                previous = {p['path']:p for p in self.photos}
                 for item in report['photos']:
+                    old = previous.get(item['path'],{})
+                    if old.get('sha256') and old['sha256']==item.get('sha256'):
+                        for field in ('appearance','appearance_choices','appearance_anchors'):
+                            item[field]=old.get(field,[])
                     item['album_revision'] = [signature,revisions.get(item['path'])]
                 if batch:
                     updates = {item['path']:self.view_photo(item) for item in report['photos']}
@@ -744,7 +842,59 @@ class Application:
                 self.undo_stack = []
             failures = sum(bool(p['error']) for p in report['photos'])
             return f'{"已停止" if report["cancelled"] else "整理完成"}：{len(report["photos"])} 张，{failures} 张失败，缓存命中 {report["cache_hits"]} 次。'
-        return operation() if inline else self.start_task('人物识别', operation)
+        def update():
+            message = operation()
+            if photo_id is None and not self.cancel.is_set() and self.runtimes.python_for('face') and self.report:
+                try:
+                    message += ' ' + self.update_appearance()
+                except Exception as exc:
+                    if not self.cancel.is_set():
+                        self.runtimes.capture_exception('同场外观检索',exc)
+                        message += f' 人脸结果已保存，外观检索未完成：{exc}'
+            return message
+        return update() if inline else self.start_task('人物识别', update)
+
+    def appearance_models(self):
+        paths=[]
+        for key in ('person-yolov8n','appearance-osnet'):
+            entry=next(m for m in self.models.catalog['models'] if m['id']==key)
+            path=self.models.root/entry['relative']
+            if not path.is_file():
+                self.models.download(key,self.cancel.is_set,self.progress)
+            paths.append(str(path))
+        return paths
+
+    def update_appearance(self):
+        if not self.preferences.get('use_appearance',True):
+            return '外观检索已关闭。'
+        with self.lock:
+            names=set(self.config['references'])
+            photos=[dict({key:p.get(key) for key in ('path','sha256','faces','captured_at')}, references=[b for b in p.get('appearance',[]) if b['status']=='confirmed' and b['name'] in names]+[a for a in p.get('appearance_anchors',[]) if a['name'] in names and any(f.get('identity')==a['name'] for f in p['faces'])])
+                    for p in self.photos if p.get('processed') and not p.get('error')]
+        if not any(p['references'] or any(f.get('identity') in names for f in p['faces']) for p in photos):
+            return '尚无可用的人物参考。'
+        paths=self.appearance_models()
+        signature=hashlib.sha256(json.dumps([3,photos,[(p,revision(p)) for p in paths]],sort_keys=True).encode()).hexdigest()
+        if self.report.get('appearance_signature')==signature:
+            return '外观候选已是最新。'
+        result=self.runtimes.job('face','appearance',dict(photos=photos,models=paths,
+            workspace=self.config['workspace'],device=self.config['device']),self.cancel.is_set,self.progress)
+        with self.lock:
+            if self.cancel.is_set():return '检索已停止。'
+            report=copy.deepcopy(self.report)
+            for p in report['photos']:
+                decisions=[b for b in p.get('appearance',[]) if b['status']!='pending' and b['name'] in names]
+                decided={(b['name'],tuple(b['bbox'])) for b in decisions}
+                p['appearance_choices']=result['choices'].get(p['path'],[])
+                p['appearance']=decisions+[b for b in result['candidates'].get(p['path'],[]) if (b['name'],tuple(b['bbox'])) not in decided]
+            report['appearance_signature']=signature
+            save_json(report['report_path'],report)
+            self.report=report
+            by_path={p['path']:p for p in report['photos']}
+            for p in self.photos:
+                for field in ('appearance','appearance_choices'):
+                    p[field]=copy.deepcopy(by_path.get(p['path'],{}).get(field,[]))
+        return '已更新同场外观候选。' 
 
     def detect_image(self, data):
         from .detection import validate_options, summarize

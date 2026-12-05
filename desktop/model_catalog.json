@@ -487,6 +487,36 @@
       "sha256": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
       "mode": "download",
       "url": "https://huggingface.co/RuteNL/SCRFD-face-detection-ONNX/resolve/main/10g_bnkps.onnx"
+    },
+    {
+      "id": "person-yolov8n",
+      "family": "人体检测",
+      "variant": "ONNX",
+      "task": "appearance",
+      "role": "appearance",
+      "label": "YOLOv8n",
+      "relative": "appearance/yolov8n.onnx",
+      "url": "https://huggingface.co/salim4n/yolov8n-detect-onnx/resolve/98100409491fa67f62a2e780a4efe485b86dfd0b/yolov8n-onnx-web/yolov8n.onnx",
+      "size": 12823637,
+      "sha256": "162ec5e9d2886fc411e4b81811c731e81a72c8f85571de1e0ab040833d92d4f2",
+      "page": "https://huggingface.co/salim4n/yolov8n-detect-onnx",
+      "license": "见权重发布页及上游许可",
+      "mode": "download"
+    },
+    {
+      "id": "appearance-osnet",
+      "family": "OSNet x0.25",
+      "variant": "ONNX",
+      "task": "appearance",
+      "role": "appearance",
+      "label": "OSNet x0.25",
+      "relative": "appearance/osnet_x0_25_msmt17.onnx",
+      "url": "https://huggingface.co/anriha/osnet_x0_25_msmt17/resolve/1e22b925c70caa5591e9fab3f5540af8484bcad8/osnet_x0_25_msmt17.onnx",
+      "size": 907169,
+      "sha256": "e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277",
+      "page": "https://huggingface.co/anriha/osnet_x0_25_msmt17",
+      "license": "见权重发布页及上游许可",
+      "mode": "download"
     }
   ]
 }

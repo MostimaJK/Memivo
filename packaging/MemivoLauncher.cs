@@ -7,7 +7,7 @@ using System.Drawing;
 using System.Reflection;
 [assembly: AssemblyTitle("Memivo")]
 [assembly: AssemblyProduct("Memivo")]
-[assembly: AssemblyVersion("0.3.16.0")]
+[assembly: AssemblyVersion("0.3.17.0")]
 class MemivoLauncher {
     static string Quote(string value) { return "\"" + value.Replace("\"", "\\\"") + "\""; }
     [STAThread] static int Main(string[] args) {

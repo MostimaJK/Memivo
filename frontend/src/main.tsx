@@ -141,6 +141,7 @@ function App() {
     const busy = state?.task.state === 'running';
     useEffect(()=>{
         if(!manualAlbumSync.current || !state || state.task.state==='running')return;
+        if(state.task.kind==='识别图像分类' && state.task.state==='completed')setNotice(state.task.message);
         manualAlbumSync.current=false;
         if(state.task.state==='completed' && state.task.kind==='人物识别')setNotice(t(state.task.message));
     },[state]);
@@ -151,7 +152,7 @@ function App() {
     const albums=React.useMemo(()=>{
         const index=new Map<string,{photos:Photo[],cover:Photo,confirmed:boolean}>();
         for(const photo of photos){
-            for(const face of photo.faces){
+            for(const face of [...photo.faces,...(photo.appearance||[]).filter(b=>b.status!=='rejected').map(b=>({identity:b.name,status:b.status}))]){
                 if(!face.identity)continue;
                 const confirmed=face.status==='confirmed';
                 const entry=index.get(face.identity);
@@ -211,17 +212,28 @@ function App() {
     });
     const detectOnSelect=useRef(false);
     const [setupPhoto,setSetupPhoto]=useState('');
-    const faceReady=!!state && (state.runtimes.engines.some(e=>e.id==='face'&&e.available)||state.dependencies.onnxruntime) && !!state.config.detector && !!state.config.recognition;
+    const faceEngineReady=state?.runtimes.engines.some(e=>e.id==='face'&&e.available) || (state?.dependencies.onnxruntime && state.dependencies.cv2);
+    const missingFaceRole=(['detector','recognition'] as const).find(role=>{
+      const key=(path:string)=>path.replaceAll('\\','/').toLowerCase();
+      const path=key(state?.config[role]||'');
+      return !state?.models.items[role].some(item=>key(item.path)===path) &&
+        !state?.models.models.some(m=>m.role===role && m.mode==='download' && key(state.models.root+'/'+m.relative)===path);
+    });
+    const faceReady=faceEngineReady&&!missingFaceRole;
     useEffect(()=>{
-        if(!setupPhoto||!faceReady||busy||modal||!photos.some(p=>p.id===setupPhoto))return;
+        if(tab!=='features'||!setupPhoto||!faceReady||busy||modal||!photos.some(p=>p.id===setupPhoto))return;
         setSetupPhoto('');setTab('library');setSelected(setupPhoto);setPickingFaces(true);
         trigger('recognize',{id:setupPhoto});
-    },[setupPhoto,faceReady,busy,modal]);
+    },[tab,setupPhoto,faceReady,busy,modal]);
+    useEffect(()=>{if(tab!=='features')setSetupPhoto('');},[tab]);
     const startMarking=()=>{
       setFacePoint(null);
       setFaceIndex(-1);
-      setPickingFaces(true);
-      if(photo && !faceReady){setSetupPhoto(photo.id);setTab('features');return;}
+      setBodyMode(false);setPickingFaces(true);
+      if(photo && !faceReady){
+        setNotice(t(missingFaceRole?(missingFaceRole==='detector'?'请选择可用的人脸检测模型。':'请选择可用的人物识别模型。'):'已选择模型，请先安装人物识别引擎。'));
+        setSetupPhoto(photo.id);setTab('features');return;
+      }
       if(photo)trigger('recognize',{id:photo.id});
     };
     useEffect(()=>{
@@ -235,16 +247,6 @@ function App() {
       if(detectOnSelect.current){detectOnSelect.current=false;startMarking();}
       else setPickingFaces(false);
     },[selected]);
-    const faceRules=JSON.stringify([config?.recognition,config?.detector,config?.references,config?.reference_faces,config?.threshold,config?.margin]);
-    useEffect(()=>{
-      let active=true;
-      if(tab==='library' && photo?.processed && !photo.error){
-        api<{current:boolean}>('face-result-status',{id:photo.id}).then(result=>{
-          if(active)setPickingFaces(result.current);
-        }).catch(()=>{});
-      }
-      return ()=>{active=false;};
-    },[selected,photo?.processed,photo?.error,faceRules,tab]);
     useEffect(() => { localStorage.setItem('sf-theme', dark ? 'dark' : 'light'); }, [dark]);
     const act = async (route: string, data: unknown = {}, message = '') => {
         setError('');
@@ -273,10 +275,12 @@ function App() {
         setPerson(name);setFilter(resultFilter);setQuery('');setPage(0);setSelected('');setTab('library');
     }
     const albumPhotos = person ? (albums.get(person)?.photos||[]) : photos;
-    const reviewCount = React.useMemo(()=>albumPhotos.filter(p => p.faces.some(f => ['review', 'unknown'].includes(f.status))).length,[albumPhotos]);
+    const accepted=(p:Photo)=>p.faces.some(f=>f.identity&&(!person||person===f.identity))||(p.appearance||[]).some(b=>b.status==='confirmed'&&(!person||person===b.name));
+    const pending=(p:Photo)=>(p.appearance||[]).some(b=>b.status==='pending'&&(!person||person===b.name))||(!person&&p.faces.some(f=>['review','unknown'].includes(f.status)));
+    const reviewCount=albumPhotos.filter(pending).length;
     const processed=React.useMemo(()=>photos.filter(p=>p.processed).length,[photos]);
-    const matched = React.useMemo(()=>photos.filter(p => p.faces.some(f => f.identity)).length,[photos]);
-    const filtered = React.useMemo(()=>albumPhotos.filter(p => p.name.toLowerCase().includes(query.toLowerCase()) && (filter === 'all' || filter === 'review' && p.faces.some(f => ['review', 'unknown'].includes(f.status)) || filter === 'matched' && p.faces.some(f => f.identity) || filter === 'unprocessed' && !p.processed || filter === 'empty' && p.processed && !p.faces.length && !p.error || filter === 'failed' && !!p.error)),[albumPhotos,query,filter]);
+    const matched=albumPhotos.filter(accepted).length;
+    const filtered = React.useMemo(()=>albumPhotos.filter(p => p.name.toLowerCase().includes(query.toLowerCase()) && (filter === 'all' || filter === 'review' && pending(p) || filter === 'matched' && accepted(p) || filter === 'unprocessed' && !p.processed || filter === 'empty' && p.processed && !p.faces.length && !p.error || filter === 'failed' && !!p.error)),[albumPhotos,query,filter,person]);
     const totalPages = Math.max(1, Math.ceil(filtered.length / 48));
     const currentPage = Math.min(page, totalPages - 1);
     const getPoint = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -323,17 +327,38 @@ function App() {
       {marks.map((m,i)=>m.type==='box'?renderBox(m.values,i,'#8bc9ff'):<circle key={i} cx={m.values[0]} cy={m.values[1]} r="calc(5px / var(--image-scale, 1))" fill={m.label?'#59dca2':'#ff8181'} stroke="white" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>)}
       {draftBox&&renderBox([Math.min(draftBox[0],draftBox[2]),Math.min(draftBox[1],draftBox[3]),Math.max(draftBox[0],draftBox[2]),Math.max(draftBox[1],draftBox[3])],'draft','#8bc9ff')}
     </svg>;
+    const [bodyMode,setBodyMode]=useState(false);
+    const [bodyBox,setBodyBox]=useState<number[]|null>(null);
+    const bodyStart=useRef<number[]|null>(null);
+    useEffect(()=>{setBodyBox(null);setBodyMode(false);bodyStart.current=null;},[selected]);
+    const bodyPoint=(e:React.PointerEvent<SVGSVGElement>)=>{
+      const m=e.currentTarget.getScreenCTM();
+      if(!m||!photo)return [0,0];
+      const q=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
+      return [Math.round(Math.max(0,Math.min(photo.width||0,q.x))),Math.round(Math.max(0,Math.min(photo.height||0,q.y)))];
+    };
+    const [bodyName,setBodyName]=useState('');
+    const bodyChoices=(photo?.appearance_choices||[]).filter(c=>state?.preferences.use_appearance!==false
+      && (!person||c.name===person) && !photo?.appearance_anchors?.some(a=>a.name===c.name)
+      && !photo?.appearance?.some(b=>b.name===c.name&&b.manual&&b.status==='confirmed'));
     const imageStage=()=>photo&&<div className="image-stage"><img className="main-photo" src={asset(photo.id,'preview')} alt={photo.name}/>
-      <svg className="image-overlay" viewBox={`0 0 ${photo.width||dimensions[0]} ${photo.height||dimensions[1]}`} aria-label={t('人脸位置')} style={pickingFaces?{pointerEvents:'auto',cursor:'crosshair'}:undefined}
+      <svg className="image-overlay" viewBox={`0 0 ${photo.width||dimensions[0]} ${photo.height||dimensions[1]}`} aria-label={t('人脸位置')} style={bodyMode||pickingFaces?{pointerEvents:'auto',cursor:'crosshair',touchAction:'none'}:undefined}
+        onPointerDown={e=>{if(!bodyMode)return;bodyStart.current=bodyPoint(e);setBodyBox(null);e.currentTarget.setPointerCapture(e.pointerId);}}
+        onPointerMove={e=>{if(!bodyStart.current)return;const [x,y]=bodyStart.current,[a,b]=bodyPoint(e);setBodyBox([Math.min(x,a),Math.min(y,b),Math.max(x,a),Math.max(y,b)]);}}
+        onPointerCancel={()=>{bodyStart.current=null;setBodyBox(null);}}
+        onPointerUp={e=>{if(!bodyStart.current)return;const [x,y]=bodyStart.current,[a,b]=bodyPoint(e);bodyStart.current=null;setBodyBox([Math.min(x,a),Math.min(y,b),Math.max(x,a),Math.max(y,b)]);}}
         onClick={e=>{
-          if(!pickingFaces)return;
+          if(bodyMode||!pickingFaces)return;
           const matrix=e.currentTarget.getScreenCTM();if(!matrix)return;
           const {x,y}=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse());
           setFacePoint({id:photo.id,x,y});
           if((!photo.processed||photo.error)&&!busy&&!refreshing)trigger('recognize',{id:photo.id});
         }}>
+      {bodyMode&&bodyBox&&renderBox(bodyBox,'query','#106cff')}
       {pickingFaces&&facePoint?.id===photo.id&&<circle cx={facePoint.x} cy={facePoint.y} r={Math.max(3,(photo.width||600)/100)} fill="#2788ff" stroke="white" vectorEffect="non-scaling-stroke"/>}
-      {pickingFaces && !busy && !refreshing && !error && photo.faces.map((f,i)=><g key={i}>{renderBox(f.bbox,i,i===faceIndex?'#7bb9ff':'#ffd580',pickingFaces&&i===faceIndex?'rgba(40,136,255,.28)':'transparent')}<text x={f.bbox[0]} y={Math.max(24,f.bbox[1]-8)} fill="white" fontSize={Math.max(18,(photo.width||dimensions[0])/65)}>{i+1}</text></g>)}</svg></div>;
+      {bodyChoices.map(c=>c.boxes.map((box,i)=><g key={c.name+i}>{renderBox(box,i,'#77aafa')}<text x={box[0]} y={box[1]+(photo.width||600)/35} fontSize={(photo.width||600)/35} fill="white">{i+1}</text></g>))}
+      {(photo.appearance||[]).map((b,i)=>b.status!=='rejected'&&(!person||person===b.name)&&<g key={'body'+i}>{renderBox(b.bbox,i,'#ef922c')}<text x={b.bbox[0]} y={b.bbox[1]+(photo.width||600)/40} fontSize={(photo.width||600)/40} fill="white" stroke="black" strokeWidth={1}>{i+1}</text></g>)}
+      {pickingFaces && !error && photo.faces.map((f,i)=><g key={i}>{renderBox(f.bbox,i,i===faceIndex?'#7bb9ff':'#ffd580',pickingFaces&&i===faceIndex?'rgba(40,136,255,.28)':'transparent')}<text x={f.bbox[0]} y={Math.max(24,f.bbox[1]-8)} fill="white" fontSize={Math.max(18,(photo.width||dimensions[0])/65)}>{i+1}</text></g>)}</svg></div>;
     return <Provider colorScheme={dark ? 'dark' : 'light'} locale={locale}><div className={'app ' + (dark ? 'dark' : 'light')}>
     {notice && !error && <div className="library-toast"><Checkmark/><span role="status">{notice.message}</span><ActionButton isQuiet aria-label={t("关闭提示")} onPress={()=>setNotice('')}><Close/></ActionButton></div>}
     <header className="topbar"><div className="brand"><img className="brand-mark" src="/memivo.svg" alt="" aria-hidden="true"/><strong>Memivo</strong><span className="product-tag">{t("影像工作台")}</span></div><div className="global-search"><SearchField aria-label={t("搜索照片名称")} placeholder={t("搜索你的照片…")} value={query} onChange={v => { setQuery(v); setTab('library'); }} styles={fullWidth}/></div><div className="topbar-right"><StatusLight variant={busy ? 'informative' : 'positive'}>{busy ? t("任务进行中") : t("本地工作区")}</StatusLight><ActionButton isQuiet aria-label={t("切换明暗主题")} onPress={() => setDark(v => !v)}><span>{dark ? '☀' : '◐'}</span></ActionButton></div></header>
@@ -345,7 +370,7 @@ function App() {
       {error && <div className="message error" role="alert"><span>{t(error)}</span><ActionButton isQuiet aria-label={t("关闭提示")} onPress={()=>setError('')}><Close /></ActionButton></div>}
       {tab==='library' && person && <div className="album-return"><ActionButton isQuiet onPress={()=>openClassified('','all')}><ChevronLeft/><Text>{t('返回全部照片')}</Text></ActionButton></div>}
       <header className="page-heading"><div className="heading-title"><h1>{tab === 'datasets' ? t('标注与数据集') : tab === 'training' ? t('训练工作台') : tab === 'features' ? t('设置') : tab === 'detect' ? t('检测与计数') : tab === 'segment' ? t("分割工作台") : tab === 'tasks' ? t("任务记录") : tab === 'people' ? t("人物相册") : person ? t("{0}的相册", [person]) : t("照片图库")}</h1>{['library','detect','segment','training','features'].includes(tab)&&<ExecutionStatus state={state}/>}</div><div className="heading-actions">{tab==='people'&&<Button variant="secondary" isDisabled={busy} onPress={()=>setModal('face-settings')}>{t('识别设置')}</Button>}{tab==='features'&&<Button variant="secondary" onPress={()=>setModal('settings')}>{t("模型与项目设置")}</Button>}{['detect','segment','training','features'].includes(tab)&&<GpuMemory enabled={state?.config.device==='cuda'}/>}{tab === 'library' && !!photos.length && <><Button variant="secondary" onPress={() => setModal('import')} isDisabled={busy}><Add /><Text>{t("导入照片")}</Text></Button></>}{tab === 'people' && !!names.length && <Button variant="secondary" isDisabled={busy||!photos.length} onPress={()=>{manualAlbumSync.current=true;void act('recognize').catch(()=>{manualAlbumSync.current=false;});}}>{t('一键图片分类')}</Button>}{tab === 'people' && !!names.length && <Button variant="accent" onPress={() => setTab('library')} isDisabled={busy}><Add /><Text>{t("从图库标记人物")}</Text></Button>}</div></header>
-      {tab === 'library' && <><div className="collection-bar"><SegmentedControl aria-label={t("照片状态")} selectedKey={['all', 'review', 'matched'].includes(filter) ? filter : null} onSelectionChange={k => setFilter(String(k))}>{[['all', person?t('相册内全部'):t("全部照片"), albumPhotos.length], ['review', t("待审核"), reviewCount], ['matched', t("已归档"), person?albumPhotos.length:matched]].map(([key, label, count]) => <SegmentedControlItem id={String(key)} key={key}><Text>{label} · {count}</Text></SegmentedControlItem>)}</SegmentedControl><div className="collection-actions"><ActionButton aria-label={t("导出人物相册")} isDisabled={busy || !matched} onPress={() => setModal('export')}><Export /><Text>{t('导出人物相册')}</Text></ActionButton></div></div>
+      {tab === 'library' && <><div className="collection-bar"><SegmentedControl aria-label={t("照片状态")} selectedKey={['all', 'review', 'matched'].includes(filter) ? filter : null} onSelectionChange={k => setFilter(String(k))}>{[['all', person?t('相册内全部'):t("全部照片"), albumPhotos.length], ['review', t("待审核"), reviewCount], ['matched', t("已归档"), matched]].map(([key, label, count]) => <SegmentedControlItem id={String(key)} key={key}><Text>{label} · {count}</Text></SegmentedControlItem>)}</SegmentedControl><div className="collection-actions"><ActionButton aria-label={t("导出人物相册")} isDisabled={busy || !matched} onPress={() => setModal('export')}><Export /><Text>{t('导出人物相册')}</Text></ActionButton></div></div>
       <div className={'library-layout ' + (photo ? 'with-inspector' : '')}><section className="gallery-region" aria-label={t("照片集合")}>
         {!photos.length ? <div className="empty-library"><div className="empty-art"><div className="art-back"/><div className="art-photo"><ImageIcon /><span className="art-sun"/></div><span className="art-check"><Checkmark /></span></div><h2>{t("导入照片")}</h2><p>{t("在图库打开一张照片，选择“自动检测”。")}</p><Button variant="accent" onPress={() => setModal('import')} isDisabled={busy}><FolderOpen /><Text>{t("导入照片文件夹")}</Text></Button><div className="empty-details"><span>{t("原图保留")}</span><i /><span>{t("合照多人归档")}</span><i /><span>{t("本地处理")}</span></div></div> : <>
           <div className="gallery-info"><span>{filtered.length}{t("张照片")}{person ? ' · ' + person : ''}</span><Picker aria-label={t("更多状态筛选")} value={filter} onChange={k => setFilter(String(k))}><PickerItem id="all">{t("全部状态")}</PickerItem><PickerItem id="review">{t("待审核")}</PickerItem><PickerItem id="matched">{t("已归档")}</PickerItem><PickerItem id="unprocessed">{t("尚未识别")}</PickerItem><PickerItem id="empty">{t("未检测到人脸")}</PickerItem><PickerItem id="failed">{t("处理失败")}</PickerItem></Picker></div>
@@ -358,22 +383,26 @@ function App() {
                 const id = Array.from(keys)[0];
                 if (id)
                     setSelected(String(id));
-            } }} onAction={key => setSelected(String(key))} styles={galleryStyle} items={filtered.slice(currentPage * 48, (currentPage + 1) * 48)}>{p => { const assigned = Array.from(new Set(p.faces.filter(f => f.identity).map(f => f.identity))); return <AssetCard data-photo={p.id} id={p.id} textValue={p.name} aria-label={t("查看 ") + p.name}><CardPreview><SpectrumImage src={asset(p.id)} alt={p.name} width={p.width || 600} height={p.height || 450}/></CardPreview><Content><Text slot="title">{p.name}</Text><Text slot="description">{p.error ? t("处理失败") : !p.processed ? t("尚未识别") : assigned.join('、') || (!p.faces.length ? t("未检测到人脸") : t("等待确认"))}</Text></Content></AssetCard>; }}</CardView></div>}
+            } }} onAction={key => setSelected(String(key))} styles={galleryStyle} items={filtered.slice(currentPage * 48, (currentPage + 1) * 48)}>{p => { const assigned = Array.from(new Set([...p.faces.filter(f=>f.identity).map(f=>f.identity),...(p.appearance||[]).filter(b=>b.status==='confirmed').map(b=>b.name)])); return <AssetCard data-photo={p.id} id={p.id} textValue={p.name} aria-label={t("查看 ") + p.name}><CardPreview><SpectrumImage src={asset(p.id)} alt={p.name} width={p.width || 600} height={p.height || 450}/></CardPreview><Content><Text slot="title">{p.name}</Text><Text slot="description">{p.error ? t("处理失败") : !p.processed ? t("尚未识别") : assigned.join('、') || ((p.appearance||[]).some(b=>b.status==='pending')?'外观待确认':'') || (!p.faces.length ? t("未检测到人脸") : t("等待确认"))}</Text></Content></AssetCard>; }}</CardView></div>}
 
           <div className="pagination"><span>{t("每页最多 48 张 · 缩略图按需加载")}</span><ActionButton aria-label={t("上一页")} isDisabled={currentPage === 0} onPress={() => setPage(p => p - 1)}><ChevronLeft /></ActionButton><span>{currentPage + 1} / {totalPages}</span><ActionButton aria-label={t("下一页")} isDisabled={currentPage + 1 >= totalPages} onPress={() => setPage(p => p + 1)}><ChevronRight /></ActionButton></div>
         </>}
       </section>{photo && <aside className="inspector photo-details"><div className="inspector-title"><h3>{t("照片详情")}</h3><ActionButton isQuiet aria-label={t("关闭照片详情")} onPress={() => setSelected('')}><Close /></ActionButton></div><div className="review-preview">{imageStage()}</div><h4 className="file-title">{photo.name}</h4>
+        {(photo.appearance||[]).map((b,i)=>b.status!=='rejected'&&(!person||person===b.name)&&<div className="appearance-row" key={i}><span className="face-number">{i+1}</span><span><strong>{b.name}</strong><small>{b.status==='confirmed'?(b.manual?'手动标记 · 外观参考':'已确认外观'):b.evidence==='face_body'?'人脸与衣着均相似 · 待确认':'同场衣着相似 · 待确认'}</small></span><div className="review-tools">{b.status==='pending'&&<button className="accept" type="button" disabled={busy||refreshing} aria-label={'确认 '+b.name} title={'确认 '+b.name} onClick={()=>trigger('appearance-review',{id:photo.id,...b,status:'confirmed'})}><Checkmark/></button>}<button className="reject" type="button" disabled={busy||refreshing} aria-label={'排除 '+b.name} title={'排除 '+b.name} onClick={()=>trigger('appearance-review',{id:photo.id,...b,status:'rejected'})}><Close/></button></div></div>)}
+        {bodyChoices.map(c=><div className="body-options" key={c.name}><strong>{c.name} 的人体范围</strong>{c.boxes.map((bbox,i)=><ActionButton key={i} isDisabled={busy} onPress={()=>trigger('appearance-anchor',{id:photo.id,name:c.name,bbox})}>框 {i+1}</ActionButton>)}</div>)}
+        <ActionButton isDisabled={busy} onPress={()=>{setPickingFaces(false);setBodyBox(null);setBodyName(person || (names.length===1?names[0]:''));setBodyMode(!bodyMode);}}>{bodyMode?'取消框选':'框选标记人物'}</ActionButton>
+        {bodyMode&&<><label>框中人物 <select value={bodyName} onChange={e=>setBodyName(e.target.value)}><option value="">选择已登记人物</option>{names.map(n=><option key={n}>{n}</option>)}</select></label><p>在照片上框住这个人。此图会归入其相册，框中的衣着用于复核同场照片。</p><Button variant="accent" isDisabled={busy||!bodyName||!bodyBox||bodyBox[2]-bodyBox[0]<12||bodyBox[3]-bodyBox[1]<32} onPress={async()=>{try{manualAlbumSync.current=true;await act('mark-body',{id:photo.id,name:bodyName,bbox:bodyBox});setBodyMode(false);openClassified(bodyName,'matched');}catch{manualAlbumSync.current=false;}}}>保存并更新人物相册</Button></>}
         <dl className="photo-metadata">
           <div><dt>{t('分辨率')}</dt><dd>{photo.width && photo.height ? photo.width+' × '+photo.height : '—'}</dd></div>
           <div><dt>{t('图像比例')}</dt><dd>{photo.aspect||'—'}</dd></div>
           <div><dt>{t('文件大小')}</dt><dd>{photo.file_bytes==null?'—':(photo.file_bytes/1000000).toLocaleString(locale,{maximumFractionDigits:3})+' MB'}</dd></div>
           <div><dt>{t('拍摄时间')}</dt><dd>{photo.captured_at||t('未记录')}</dd></div>
         </dl>
-        <button type="button" className="face-detect-button" aria-pressed={pickingFaces} disabled={busy||refreshing} onClick={()=>pickingFaces?setPickingFaces(false):startMarking()}>{pickingFaces?t('返回详情'):t('自动检测')}</button>
+        <button type="button" className="face-detect-button" aria-pressed={pickingFaces} disabled={refreshing||(busy&&!photo.processed&&!pickingFaces)} onClick={()=>pickingFaces?setPickingFaces(false):busy?setPickingFaces(true):startMarking()}>{pickingFaces?t('返回详情'):busy&&photo.processed?t('查看已有结果'):t('自动检测')}</button>
         {pickingFaces&&<section className="face-mark-panel">
-          <p role="status">{busy||refreshing?t('正在处理…'):photo.error||error||(!photo.processed?t('等待检测结果'):!photo.faces.length?t('这张照片没有检测到人脸。'):faceIndex>=0?t('已选中第 {0} 张脸',[faceIndex+1]):facePoint?t('此处没有检测到人脸，请点击框内。'):t('检测到 {0} 张脸，点选要标记的人物。',[photo.faces.length]))}</p>
-          {!busy&&!refreshing&&!error&&photo.faces.length>0&&<div className="face-list">{photo.faces.map((f, i) => <button key={i} className={'face-row ' + (faceIndex === i ? 'active' : '')} onClick={() => {setFacePoint(null);setFaceIndex(i);}}><span className="face-number">{i + 1}</span><span><strong>{f.identity || t("身份待确认")}</strong><small>{t(labels[f.status] || f.status)}</small></span>{f.status === 'confirmed' && <Checkmark />}</button>)}</div>}
-          {!busy&&!refreshing&&!error&&photo.faces[faceIndex]&&<>
+          <p role="status">{(busy||refreshing)&&!photo.processed?t('正在处理…'):photo.error||error||(!photo.processed?t('等待检测结果'):!photo.faces.length?t('这张照片没有检测到人脸。'):faceIndex>=0?t('已选中第 {0} 张脸',[faceIndex+1]):facePoint?t('此处没有检测到人脸，请点击框内。'):t('检测到 {0} 张脸，点选要标记的人物。',[photo.faces.length]))}</p>
+          {!error&&photo.faces.length>0&&<div className="face-list">{photo.faces.map((f, i) => <button key={i} className={'face-row ' + (faceIndex === i ? 'active' : '')} onClick={() => {setFacePoint(null);setFaceIndex(i);}}><span className="face-number">{i + 1}</span><span><strong>{f.identity || t("身份待确认")}</strong><small>{t(labels[f.status] || f.status)}</small></span>{f.status === 'confirmed' && <Checkmark />}</button>)}</div>}
+          {!error&&photo.faces[faceIndex]&&<>
             <div className="candidate-list"><strong>{t('匹配候选')}</strong>
               {photo.faces[faceIndex].candidates.length ? photo.faces[faceIndex].candidates.map(c=><div key={c.name}><span>{c.name}</span><strong>{c.score.toFixed(3)}</strong></div>) : <p>{t('暂无候选人物')}</p>}
               {!!photo.faces[faceIndex].candidates.length&&<small>{t('相似度用于比较候选，不代表正确概率。')}</small>}
@@ -411,7 +440,7 @@ function App() {
             return <div key={name} className="album-entry"><button className="album-tile" onContextMenu={e=>{
                 if(!albumMenu.current)return;
                 setMenuPerson(name);showContextMenu(albumMenu.current,e);
-              }} aria-label={t("{0}的相册",[name])} onClick={()=>openClassified(name,'all')}>
+              }} aria-label={t("{0}的相册",[name])} onClick={()=>openClassified(name,'matched')}>
               <span className={'album-cover avatar-'+i%5}>{cover && viewBox
                 ? <svg viewBox={viewBox} aria-hidden="true"><image href={asset(cover.id)} width={cover.width} height={cover.height}/></svg>
                 : name.slice(0,1)}</span>
@@ -448,7 +477,14 @@ function App() {
       <footer className={'statusbar ' + (busy ? 'running' : '')}><div>{busy ? <ProgressCircle aria-label={t("任务运行中")} size="S" isIndeterminate/> : <span className={'status-dot '+(task.state==='failed'?'failed':'')}/>}<span>{t(task.message)}</span></div><div>{busy && <><ProgressBar aria-label={t("当前任务进度")} value={task.done} maxValue={task.total || 1} isIndeterminate={!task.total} valueLabel=""/><span>{task.total ? task.kind==='下载官方模型'?`${(task.done/1048576).toFixed(1)} / ${(task.total/1048576).toFixed(1)} MB`:`${task.done} / ${task.total}` : t("处理中")}</span><ActionButton isQuiet onPress={() => trigger('cancel')}>{t("停止")}</ActionButton></>}{!busy && <span>{processed} / {photos.length}{t("张已处理")}</span>}</div></footer>
     </ImageDropZone></div>
     <div popover="auto" ref={albumMenu} className="photo-context-menu">
-      <button onClick={()=>{albumMenu.current?.hidePopover();openClassified(menuPerson,'all');if(!busy&&!refreshing)trigger('recognize');}}>{t('显示图像分类')}</button>
+      <button disabled={busy||refreshing} onClick={async()=>{
+        albumMenu.current?.hidePopover();
+        if(!faceReady){setNotice(t('请先安装人物识别引擎并选择人脸模型。'));setTab('features');return;}
+        openClassified(menuPerson,'all');
+        manualAlbumSync.current=true;
+        try{await act('classify-person',{name:menuPerson});}catch{manualAlbumSync.current=false;}
+      }}>{t('识别图像分类')}</button>
+      <button onClick={()=>{albumMenu.current?.hidePopover();openClassified(menuPerson,'all');}}>{t('显示图像分类')}</button>
       <button disabled={busy} onClick={()=>{albumMenu.current?.hidePopover();setModal('album-note');}}>{t('编辑人物备注')}</button>
       <button disabled={busy || !albums.has(menuPerson)} onClick={()=>{albumMenu.current?.hidePopover();setModal('album-export');}}>{t('导出此人物的照片')}</button>
     <button className="remove-photo-action" disabled={busy} onClick={()=>{albumMenu.current?.hidePopover();setModal('album-delete');}}>{t('删除人物相册')}</button></div>

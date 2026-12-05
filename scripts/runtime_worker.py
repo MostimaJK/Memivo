@@ -37,11 +37,14 @@ def main():
         np.savez_compressed(data['mask_file'],**{f'mask_{i}':mask for i,mask in enumerate(masks)})
         result={'masks':data['mask_file'],'execution':getattr(backend,'execution',None)}
         if result['execution']:execution(result['execution'])
+    elif request['action']=='appearance':
+        from album.appearance import retrieve
+        result=retrieve(data,progress)
     elif request['action']=='recognize':
         from album.backend import FaceBackend
         from album.service import run_project
         config=data['config']
-        backend=FaceBackend(config['detector'],config['recognition'],config['device'])
+        backend=FaceBackend(config['detector'],config['recognition'],config['device'],lazy=True)
         backend.on_execution=execution
         result=run_project(config,backend,progress)
         result['execution']=backend.execution_report();execution(result['execution'])

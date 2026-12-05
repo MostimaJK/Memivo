@@ -116,6 +116,7 @@ def export_albums(report, destination, progress=lambda done, total, message: Non
         source = Path(photo['path'])
         identities = {f['identity'] for f in photo['faces']
                       if f.get('identity') and f['status'] in {'matched', 'confirmed'}}
+        identities.update(b['name'] for b in photo.get('appearance',[]) if b['status']=='confirmed')
         if not identities:
             continue
         key = fingerprint(source)
