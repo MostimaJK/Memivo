@@ -8,7 +8,7 @@ import subprocess
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
-VERSION='0.3.14'
+VERSION='0.3.16'
 
 
 def main():
@@ -92,7 +92,7 @@ def main():
 1. Extract this entire folder. Keep Memivo.exe next to app/.
 2. Double-click Memivo.exe. Python and UI libraries are included. Windows requires WebView2.
 3. Install optional AI engines and get model weights in Settings.
-4. Default weights and data persist under %LOCALAPPDATA%/Memivo.
+4. Weights are under model/ and engines under workspace/data/runtimes/ alongside Memivo.exe. Extract to a writable disk with enough space.
    Set MEMIVO_MODEL_ROOT to use a different weights directory.
 5. This release is unsigned. Use Memivo.exe --check for a runtime check.
 ''',encoding='utf-8')

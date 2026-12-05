@@ -1,4 +1,5 @@
 import {LogPanel,diagnosticText} from './LogPanel';
+import {WorkflowSettings} from './WorkflowSettings';
 import {ModelCenter} from './ModelCenter';
 import React,{useEffect,useState,useRef} from 'react';
 import {ActionButton,Button,Text,Picker,PickerItem,StatusLight,DialogContainer,Dialog,Heading,Content,ButtonGroup} from '@react-spectrum/s2';
@@ -20,7 +21,7 @@ export function FeatureCenter({state,busy,onAction}:{state:State|null;busy:boole
         section?.focus({preventScroll:true});
         section?.scrollIntoView({block:'start'});
     };
-    return <div className="features-page"><div className="settings-jumps" role="group" aria-label={t('设置')}>
+    return <div className="features-page">{state&&<WorkflowSettings state={state} busy={busy} onAction={onAction}/>}<div className="settings-jumps" role="group" aria-label={t('设置')}>
       <ActionButton onPress={()=>jump('engine-settings')}>{t('安装引擎')}</ActionButton>
       <ActionButton onPress={()=>jump('model-settings')}>{t('官方预训练模型')}</ActionButton>
       <ActionButton onPress={()=>jump('engine-logs')}>{t('诊断日志')}</ActionButton>

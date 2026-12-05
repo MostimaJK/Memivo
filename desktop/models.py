@@ -17,6 +17,14 @@ FOLDERS={'detector':('face/detector','.onnx'), 'recognition':('face/recognition'
          'sam':('sam3','.pt'), 'yolo':('yolo','.pt')}
 
 
+def mirror_url(url):
+    if url.startswith('https://huggingface.co/'):
+        return url.replace('https://huggingface.co/', 'https://hf-mirror.com/', 1)
+    if url.startswith('https://github.com/') and '/releases/download/' in url:
+        return 'https://gh-proxy.com/' + url
+    raise ValueError('此模型没有配置镜像下载地址。')
+
+
 class ModelStore:
     def __init__(self,root):
         self.root=Path(root).resolve()
@@ -24,6 +32,7 @@ class ModelStore:
         for directory,_ in FOLDERS.values(): (self.root/directory).mkdir(parents=True,exist_ok=True)
         for task in ('detect','segment'): (self.root/'yolo'/task).mkdir(exist_ok=True)
         self.items={role:[] for role in FOLDERS}
+        self.mirror = False
         self.scan()
 
     def scan(self):
@@ -42,6 +51,14 @@ class ModelStore:
         changes={}
         for role,items in self.items.items():
             current=config.get(role,'')
+            if role in ('recognition','detector'):
+                if current:
+                    continue
+                key = 'LVFace-B_Glint360K' if role == 'recognition' else 'SCRFD-2.5g'
+                entry = next((m for m in self.catalog['models'] if m['id'] == key), None)
+                if entry:
+                    changes[role] = str(self.root / entry['relative'])
+                    continue
             if (not current or not Path(current).is_file()) and len(items)==1:
                 changes[role]=items[0]['path']
         return changes
@@ -54,6 +71,8 @@ class ModelStore:
                 choices.append(dict(path=current,name=Path(current).name,relative=current,bytes=Path(current).stat().st_size))
         catalog=copy.deepcopy(self.catalog)
         for entry in catalog['models']:
+            if self.mirror and entry.get('archive'):
+                entry['archive']=mirror_url(entry['archive'])
             entry['installed']=bool(entry.get('sha256') and (self.root/entry['relative']).is_file())
         return dict(root=str(self.root),items=items,**catalog)
 
@@ -66,11 +85,17 @@ class ModelStore:
         target.parent.mkdir(parents=True,exist_ok=True)
         if shutil.disk_usage(target.parent).free<entry['size']*1.1:raise ValueError('模型目录磁盘空间不足。')
         part=target.with_name(target.name+'.'+uuid.uuid4().hex+'.part')
-        done=0;digest=hashlib.sha256()
+        url=mirror_url(entry['url']) if self.mirror else entry['url']
+        open_url=(urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+                  if self.mirror else urllib.request.urlopen)
+        message='正在从国内镜像下载…' if self.mirror else '正在从原站下载…'
+        done=0
+        digest=hashlib.sha256()
         try:
-            progress(0,entry['size'],'正在下载官方模型…')
-            request=urllib.request.Request(entry['url'],headers={'User-Agent':'Memivo/0.3.1'})
-            with urllib.request.urlopen(request,timeout=30) as response, part.open('xb') as output:
+            if cancelled():raise RuntimeError('模型下载已停止。')
+            progress(0,entry['size'],message)
+            request=urllib.request.Request(url,headers={'User-Agent':'Memivo'})
+            with open_url(request,timeout=30) as response, part.open('wb') as output:
                 length=response.headers.get('Content-Length')
                 if length and int(length)!=entry['size']:raise ValueError('官方模型大小已变化，请更新模型目录。')
                 while True:
@@ -80,7 +105,7 @@ class ModelStore:
                     done+=len(chunk)
                     if done>entry['size']:raise ValueError('模型下载大小异常。')
                     output.write(chunk);digest.update(chunk)
-                    progress(done,entry['size'],'正在下载官方模型…')
+                    progress(done,entry['size'],message)
             if cancelled():raise RuntimeError('模型下载已停止。')
             if done!=entry['size'] or digest.hexdigest()!=entry['sha256']:raise ValueError('模型校验失败，未保存下载文件。')
             # Hard-link publishes only if destination does not already exist, preserving user files.

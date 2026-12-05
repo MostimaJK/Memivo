@@ -8,7 +8,7 @@ Memivo 是一款在本機執行的桌面影像工作台，整合人物相簿、�
 
 以 **Python + React + TypeScript + Adobe React Spectrum 2** 建構，透過 pywebview 與系統 WebView2 提供桌面介面。照片留在本機處理；AI 引擎與模型權重僅在使用者要求時下載。
 
-**目前版本：v0.3.14 · Windows x64**
+**目前版本：v0.3.16 · Windows x64**
 
 [第一次使用](#first-use) · [環境需求](#requirements) · [功能截圖](#screenshots) · [原始碼啟動](#from-source) · [授權說明](#licensing)
 
@@ -69,7 +69,7 @@ Memivo 是一款在本機執行的桌面影像工作台，整合人物相簿、�
 4. 前往「設定」安裝需要的 AI 引擎。程式會偵測硬體，提供 CPU 或符合條件的 NVIDIA 安裝方案。
 5. 從設定下載官方權重，或自行將權重放入對應的 `model/` 子資料夾，再於設定中按「掃描模型」。
 
-此版本使用外部相依套件，未內附 Python、AI 引擎、模型權重或顯示卡驅動程式。應用程式資料儲存在 `%LOCALAPPDATA%/Memivo/`，權重則位於 EXE 旁的 `model/`。
+Python 已內含。資料和可選引擎位於 EXE 旁的 workspace/，權重位於 model/。請解壓至有足夠空間的可寫入目錄。
 
 詳細操作文件：[桌面啟動](docs/SPECTRUM_DESKTOP.md) · [引擎與權重](docs/OPTIONAL_ENGINES.md) · [標註與訓練](docs/LEARNING_WORKFLOW.md) · [模型目錄](model/README.md)。目前操作文件主要使用簡體中文。
 

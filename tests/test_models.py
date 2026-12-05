@@ -27,6 +27,18 @@ class ModelTests(unittest.TestCase):
         self.store.catalog={'checked':'test','models':[dict(id='test',role='yolo',relative='yolo/detect/test.pt',mode='download',url='https://example.invalid/model.pt',size=len(data),sha256=hashlib.sha256(data).hexdigest())]}
         return data
 
+    def test_mirror_preference_persists_and_routes_release_assets(self):
+        from desktop.models import mirror_url
+        app=Application(self.home/'mirror-session')
+        app.action('model-source',{'mirror':True})
+        self.assertTrue(Application(self.home/'mirror-session').models.mirror)
+        hf='https://huggingface.co/org/repo/resolve/main/model.onnx'
+        gh='https://github.com/org/repo/releases/download/v1/model.pt'
+        self.assertEqual(mirror_url(hf),'https://hf-mirror.com/org/repo/resolve/main/model.onnx')
+        self.assertEqual(mirror_url(gh),'https://gh-proxy.com/'+gh)
+        app.action('model-source',{'mirror':False})
+        self.assertFalse(Application(self.home/'mirror-session').models.mirror)
+
     def test_scan_roles_unicode_nested_and_ignore_partial_empty_wrong_extension(self):
         face=self.file('face/detector/中文/det.onnx');self.file('face/recognition/id.onnx');self.file('sam3/sam3.pt');self.file('yolo/detect/custom.pt')
         self.file('yolo/not-model.txt');self.file('yolo/unfinished.pt.part');(self.store.root/'yolo/empty.pt').touch()

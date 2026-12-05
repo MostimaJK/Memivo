@@ -15,7 +15,7 @@ type Props = {onEdit:(photo:Photo)=>void;state:State|null; selected:string; busy
     onImport:()=>void; onSettings:()=>void; onExport:()=>void; onFeatures:()=>void; onOpenLogs:()=>void;
     onAction:(route:string,data?:unknown)=>void;onDetect:(options:unknown)=>void; onSegment:(bbox:number[])=>void};
 
-export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onSettings,onExport,onFeatures,onOpenLogs,onAction,onDetect,onSegment,onEdit}:Props) {
+export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onExport,onFeatures,onOpenLogs,onAction,onDetect,onSegment,onEdit}:Props) {
     const {t}=useI18n();
     const [conf,setConf]=useState(.25), [iou,setIou]=useState(.7);
     const [fullLabels,setFullLabels]=useState(false),[hovered,setHovered]=useState<number|null>(null);
@@ -49,7 +49,17 @@ export function DetectionWorkspace({state,selected,busy,onSelect,onImport,onSett
       <div className="canvas-caption"><span>{photo?.name||t('尚未选择图像')}</span><span>{result?t('检测结果仅代表当前图像'):t('尚未运行检测')}</span></div>
     </div><aside className="segment-controls detection-controls">
 
-      <div className="model-summary"><strong>YOLO</strong><span title={state?.config.yolo}>{state?.config.yolo?.split(/[\\/]/).pop()||t('尚未选择权重')}</span><ActionButton onPress={onSettings} isDisabled={busy}>{t('选择模型')}</ActionButton></div>
+      {state&&<label className="face-model-choice">{t('目标检测模型')}
+        <select disabled={busy} value={state.config.yolo} onChange={e=>{
+          const model=state.models.models.find(m=>m.id===e.target.value);
+          if(model)onAction('model-download',{id:model.id,apply:true});
+          else onAction('config',{yolo:e.target.value});
+        }}>
+          {!state.config.yolo&&<option value="" disabled>{t('选择模型')}</option>}
+          {state.models.items.yolo.filter(m=>!m.relative.includes('/segment/')).map(m=><option key={m.path} value={m.path}>{m.name}</option>)}
+          {state.models.models.filter(m=>m.role==='yolo'&&m.task==='detect'&&m.mode==='download'&&!m.installed).map(m=><option key={m.id} value={m.id}>{m.label} · {t('下载')} {((m.size||0)/1e6).toFixed(1)} MB</option>)}
+        </select></label>}
+
       <EngineControls state={state} target="detect" onAction={onAction}/>
       <div className="sam-thresholds"><NumberField label={t('置信阈值')} value={conf} onChange={setConf} minValue={0} maxValue={1} step={.05} isDisabled={busy}/><NumberField label={t('IoU 阈值')} value={iou} onChange={setIou} minValue={0} maxValue={1} step={.05} isDisabled={busy}/></div>
       <Button variant="accent" styles={full} isDisabled={busy||!photo} onPress={()=>onDetect({id:selected,conf,iou})}><Play/><Text>{t('检测当前图像')}</Text></Button>

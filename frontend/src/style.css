@@ -335,3 +335,25 @@ img.brand-mark{width:36px;height:36px;object-fit:contain;flex-shrink:0}
 .face-detect-button:hover:enabled { background:#002689; }
 .face-detect-button:disabled { opacity:.55; }
 .face-detect-button[aria-pressed=true] { background:var(--subtle); color:var(--text); }
+.face-model-choice{display:grid;gap:6px;margin:12px 0;font-weight:600}
+.face-model-choice select{width:100%;padding:8px;border:1px solid #8887;border-radius:6px;background:Canvas;color:CanvasText}
+.workflow-settings h2{margin:0 0 14px;font-size:1.15rem}
+.workflow-switch{display:flex;flex-wrap:wrap;gap:4px}
+.workflow-switch button,.stage-choice button{border:0;border-radius:8px;padding:7px 12px;cursor:pointer;color:inherit;background:transparent}
+.workflow-switch button[aria-pressed=true]{background:#415fff22;color:inherit;font-weight:650}
+.workflow-settings ol{padding:0;margin:12px 0 0;list-style:none}
+.workflow-settings li{display:grid;grid-template-columns:28px minmax(170px,1fr) minmax(220px,40%);gap:12px;align-items:center;padding:14px 0;border-top:1px solid #8883}
+.stage-index{display:grid;place-items:center;border-radius:50%;background:#7481a31f;width:26px;height:26px;font-variant-numeric:tabular-nums}
+.workflow-settings p{margin:4px 0 0;font-size:.86rem;opacity:.8}
+.stage-choice{display:grid;gap:5px}
+.stage-choice select{width:100%;padding:8px;border:1px solid #8886;border-radius:7px;color:CanvasText;background:Canvas}
+@media(max-width:1050px){.workflow-settings li{grid-template-columns:28px 1fr}.stage-choice{grid-column:2}}
+.model-state{display:inline-flex;align-items:center;gap:5px;margin-inline-start:8px;font-size:.82em;opacity:.83}
+.model-state i{width:5px;height:5px;flex:none;border-radius:50%;background:#239457}
+.download-help{margin-top:12px}.download-help summary{cursor:pointer}
+.inline-model-picker{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;min-width:0}
+.inline-model-picker>span{white-space:nowrap;font-size:.875rem}
+.inline-model-picker button[aria-haspopup]{background-color:#fff;color:#202124;border:1px solid #b8bdc5;border-radius:8px}
+.inline-model-picker button[aria-haspopup]:hover{border-color:#7b8492}
+.inline-model-picker button[aria-haspopup]:focus-visible{outline:2px solid #365af5;outline-offset:2px}
+.source-preference{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0;border-top:1px solid #8883}

@@ -101,6 +101,25 @@ class ImageImportTests(unittest.TestCase):
         self.assertEqual(len(self.app.photos),2)
         self.assertEqual(self.app.photos[0]['faces'][0]['status'],'rejected')
 
+    def test_saved_single_photo_without_faces_is_reused_after_restart(self):
+        class Empty:
+            model_id=cache_id='empty';providers=['test']
+            def extract(self,path):return []
+        photo=self.root/'portrait.png'
+        Image.new('RGB',(48,48)).save(photo)
+        model=self.root/'model.onnx';model.write_bytes(b'fixture')
+        self.app.scan(str(photo));self.wait()
+        self.app.action('config',{'detector':str(model),'recognition':str(model)})
+        self.app.backend_factory=lambda _:Empty()
+        key=self.app.photos[0]['id']
+        self.app.recognize(key);self.wait()
+        restored=Application(self.app.home)
+        self.assertTrue(restored.action('face-result-status',{'id':key})['current'])
+        self.assertEqual(restored.recognize(key),{'cached':True})
+        self.assertIsNone(restored.worker)
+        model.write_bytes(b'new weights')
+        self.assertFalse(restored.action('face-result-status',{'id':key})['current'])
+
     def test_cancel_before_commit_preserves_original_library(self):
         saved=self.upload()
         self.app.progress=lambda *args:self.app.cancel.set()

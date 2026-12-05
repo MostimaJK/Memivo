@@ -7,15 +7,16 @@ using System.Drawing;
 using System.Reflection;
 [assembly: AssemblyTitle("Memivo")]
 [assembly: AssemblyProduct("Memivo")]
-[assembly: AssemblyVersion("0.3.14.0")]
+[assembly: AssemblyVersion("0.3.16.0")]
 class MemivoLauncher {
     static string Quote(string value) { return "\"" + value.Replace("\"", "\\\"") + "\""; }
     [STAThread] static int Main(string[] args) {
         bool check=Array.IndexOf(args,"--check")>=0;
-        string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Memivo");
+        
         string root=AppDomain.CurrentDomain.BaseDirectory;
-        Directory.CreateDirectory(home);
+        string home=Path.Combine(root,"workspace");
         try {
+            Directory.CreateDirectory(home);
             string python=Path.Combine(root,"runtime","python.exe");
             if(!File.Exists(python))throw new Exception("Extract the entire ZIP, including runtime/.");
             string script=Path.Combine(root,"app","scripts","launch_release.py");
@@ -26,7 +27,15 @@ class MemivoLauncher {
             info.EnvironmentVariables["PYTHONUTF8"]="1";info.EnvironmentVariables["PYTHONUNBUFFERED"]="1";
             info.EnvironmentVariables["MEMIVO_HOME"]=Path.Combine(home,"data");
             info.EnvironmentVariables["MEMIVO_RELEASE_HOME"]=home;
-            if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("MEMIVO_MODEL_ROOT"))) info.EnvironmentVariables["MEMIVO_MODEL_ROOT"]=Path.Combine(home,"model");
+            if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("MEMIVO_MODEL_ROOT"))) info.EnvironmentVariables["MEMIVO_MODEL_ROOT"]=Path.Combine(root,"model");
+            string cache=Path.Combine(home,"cache");
+            string temp=Path.Combine(cache,"temp");
+            Directory.CreateDirectory(temp);
+            info.EnvironmentVariables["TEMP"]=temp;
+            info.EnvironmentVariables["TMP"]=temp;
+            info.EnvironmentVariables["HF_HOME"]=Path.Combine(cache,"huggingface");
+            info.EnvironmentVariables["TORCH_HOME"]=Path.Combine(cache,"torch");
+            info.EnvironmentVariables["YOLO_CONFIG_DIR"]=Path.Combine(cache,"ultralytics");
             var process=new Process();process.StartInfo=info;
             object sync=new object();string log=Path.Combine(home,"launcher.log");
             File.WriteAllText(log,DateTime.Now.ToString("s")+" Memivo launcher\r\n",Encoding.UTF8);
@@ -57,7 +66,7 @@ class MemivoLauncher {
             form.FormClosing+=delegate {if(!finished&&!process.HasExited){try{var kill=new ProcessStartInfo("taskkill","/PID "+process.Id+" /T /F");kill.UseShellExecute=false;kill.CreateNoWindow=true;Process.Start(kill).WaitForExit();}catch{}}};
             Application.Run(form);return process.HasExited?process.ExitCode:1;
         } catch(Exception error) {
-            File.WriteAllText(Path.Combine(home,"launcher-error.txt"),error.ToString(),Encoding.UTF8);
+            try {File.WriteAllText(Path.Combine(home,"launcher-error.txt"),error.ToString(),Encoding.UTF8);}catch(IOException){}catch(UnauthorizedAccessException){}
             if(!check)MessageBox.Show(error.Message,"Memivo",MessageBoxButtons.OK,MessageBoxIcon.Error);
             return 1;
         }

@@ -17,6 +17,28 @@ from album.core import IMAGE_SUFFIXES, export_albums, save_json
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def revision(path):
+    try:
+        stat = Path(path).stat()
+        return [stat.st_size, stat.st_mtime_ns]
+    except OSError:
+        return None
+
+
+def recognition_signature(config):
+    reference_paths = {path for paths in config['references'].values() for path in paths}
+    rules = {k:config.get(k) for k in ('references','reference_faces','threshold','margin','detector','recognition')}
+    rules['files'] = {p:revision(p) for p in reference_paths | {config['detector'],config['recognition']}}
+    return hashlib.sha256(json.dumps(rules,sort_keys=True).encode()).hexdigest()
+
+
+def current_face_result(photo,config):
+    if not photo or not photo.get('processed') or photo.get('error'):
+        return False
+    stamp = revision(photo['path'])
+    return stamp is not None and photo.get('album_revision') == [recognition_signature(config),stamp]
+
+
 class Application:
     def __init__(self, home=None, backend_factory=None, detection_factory=None, sam_factory=None):
         self.home = Path(home or os.environ.get('MEMIVO_HOME') or ROOT / '.segmentflow')
@@ -50,6 +72,8 @@ class Application:
         self.preferences = {'language': 'zh-CN', 'album_export_dir': str(self.home / 'exports' / 'albums')}
         try:
             stored_preferences = json.loads((self.home / 'preferences.json').read_text(encoding='utf-8'))
+            self.models.mirror = stored_preferences.get('model_mirror') is True
+            self.preferences['model_mirror'] = self.models.mirror
             saved_dir = stored_preferences.get('album_export_dir')
             if isinstance(saved_dir, str) and Path(saved_dir).is_absolute():
                 self.preferences['album_export_dir'] = saved_dir
@@ -272,6 +296,17 @@ class Application:
                 if value:
                     self.runtimes.release_vision()
             return {'ok': True}
+        if route == 'model-source':
+            value = data.get('mirror')
+            if not isinstance(value,bool):
+                raise ValueError('无效的下载源。')
+            with self.lock:
+                self.require_idle()
+                updated=dict(self.preferences,model_mirror=value)
+                save_json(self.home/'preferences.json',updated)
+                self.preferences=updated
+                self.models.mirror=value
+            return {'ok':True}
         if route == 'preferences':
             if set(data) - {'language','album_export_dir'} or data.get('language') not in ('zh-CN', 'zh-TW', 'en-US'):
                 raise ValueError('不支持的界面语言。')
@@ -307,8 +342,12 @@ class Application:
             return self.scan(data['path'])
         if route == 'import-drop':
             return self.import_drop(data['path'])
+        if route == 'face-result-status':
+            with self.lock:
+                photo = next((p for p in self.photos if p['id']==data.get('id')),None)
+                return {'current':current_face_result(photo,self.config)}
         if route == 'recognize':
-            return self.recognize(data.get('id'))
+            return self.recognize(data.get('id'), detector=data.get('detector'))
         if route == 'reveal-photo':
             with self.lock:
                 photo = next((p for p in self.photos if p['id']==data.get('id')),None)
@@ -622,7 +661,7 @@ class Application:
             return message + ' ' + self.recognize(inline=True)
         return message
 
-    def recognize(self, photo_id=None, inline=False):
+    def recognize(self, photo_id=None, inline=False, detector=None):
         with self.lock:
             config = copy.deepcopy(self.config)
             if photo_id is not None:
@@ -630,23 +669,25 @@ class Application:
                 if target is None:
                     raise ValueError('照片已移出图库。')
                 config.update(input_paths=[target['path']], single_photo=True)
+                if detector:
+                    config['detector'] = detector
+                if current_face_result(target,config):
+                    return {'cached':True}
         if not config['source'] or (photo_id is None and not config['references']):
             raise ValueError('请先导入照片并登记至少一位朋友。')
-        if not all(Path(config[k]).is_file() for k in ('detector','recognition')):
-            raise ValueError('请在模型设置中选择 SCRFD 和识别模型的本地权重。')
         def operation():
+            for role in ('detector', 'recognition'):
+                path = Path(config[role])
+                if path.is_file():
+                    continue
+                entry = next((m for m in self.models.catalog['models']
+                              if m.get('role') == role and m['mode'] == 'download'
+                              and self.models.root / m['relative'] == path), None)
+                if not entry:
+                    raise ValueError('模型文件缺失，请在识别设置中重新选择。')
+                self.models.download(entry['id'], self.cancel.is_set, self.progress)
             from album.service import run_project
-            def revision(path):
-                try:
-                    stat = Path(path).stat()
-                    return [stat.st_size, stat.st_mtime_ns]
-                except OSError:
-                    return None
-
-            reference_paths = {path for paths in config['references'].values() for path in paths}
-            rules = {k:config.get(k) for k in ('references','reference_faces','threshold','margin','detector','recognition')}
-            rules['files'] = {p:revision(p) for p in reference_paths | {config['detector'],config['recognition']}}
-            signature = hashlib.sha256(json.dumps(rules,sort_keys=True).encode()).hexdigest()
+            signature = recognition_signature(config)
             batch = photo_id is None and bool(self.photos)
             revisions = {p['path']:revision(p['path']) for p in self.photos if batch or p['id']==photo_id}
             if batch:
